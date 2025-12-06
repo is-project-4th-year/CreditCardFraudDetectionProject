@@ -1,8 +1,8 @@
 # Online Credit Card Fraud Detection System- Technical Report
 
 
-**Date:** October 9, 2025  
-**Models:** Custom CNN-LSTM Algorithm
+**Date:** December 1, 2025  
+**Models:** Custom CNN-LSTM Algorithm, compared to CNN && LSTM
 
 ---
 
@@ -17,10 +17,10 @@ Successfully implemented a production-ready fraud detection system using a hybri
 ### 2.1 Data Preprocessing
 
 **Challenge:** Highly imbalanced dataset:
-- `Credit Card Transactions Fraud Detection Dataset` By Kartik Shenoy: The dataset comes with 2 csv files. One csv file contains the training data. It has up to 1,296,675 rows of unique transactions. This is the main set of data used for training the model. The second csv file named fraudTest.csv had 555,719 rows of transactions which we used in testing the model as well as validation.  
+- `Credit Card Transactions Fraud Detection Dataset` By Kartik Shenoy: The dataset comes with 2 csv files. One csv file contains the training data. It has up to 1,296,675 rows of unique transactions. This is the main set of data used for training the model. The second csv file named fraudTest.csv had 555,719 rows of transactions which we used in testing the model as well as validation. Out of all transactions, only 0.52% were fraudulent. 
 
 **Solution:** SMOTE:
-- the dataset was grouped in batches, and thereafter SMOTE was applied, increasing the percentage of fraudulent transactions 34 in the training set from ≈<1% to around 33%. Grouping in sets also helped in k-fold cross validation of the model.
+- The dataset was grouped in batches, and thereafter SMOTE was applied, increasing the percentage of fraudulent transactions in the training set from ≈<1% to around 33%. Grouping in sets also helped in k-fold cross validation of the model.
 
 ### 2.2 Model Architectures
 <img width="749" height="661" alt="image" src="https://github.com/user-attachments/assets/946cb49e-92be-4ccc-97a2-367a8267471b" />
@@ -31,7 +31,6 @@ Successfully implemented a production-ready fraud detection system using a hybri
 - Extracts local patterns and feature interactions
 - Multiple filter sizes for multi-scale feature detection
 - Max pooling for dimensionality reduction
-- Effective for spatial correlations in PCA features
 
 #### LSTM Component:
 
@@ -39,14 +38,6 @@ Successfully implemented a production-ready fraud detection system using a hybri
 - Memory cells retain long-term dependencies
 - Dropout prevents overfitting
 - Sequential processing for time-based anomalies
-
-### 2.3 Evaluation Metrics
-
-Comprehensive evaluation including:
-- Per-class: Precision, Recall, F1-Score, ROC-AUC
-- Aggregate: Macro & Micro averaging
-- Confusion matrices for all 7 labels
-- Visual comparisons between architectures
 
 ---
 
@@ -66,6 +57,7 @@ Comprehensive evaluation including:
 | ROC-AUC | 0.9454 | 0.9628 | 0.9944 |
 
 These metrics show how much more of an improvement the hybrid CNN-LSTM algorithm is as compared to the base CNN and LSTM as separate algorithms, thus justifying its use.  
+<img width="789" height="708" alt="image" src="https://github.com/user-attachments/assets/96022fc4-e19a-4dc7-91bd-1448faab5210" />
 
 ### 3.3 Key Findings
 
@@ -78,7 +70,6 @@ These metrics show how much more of an improvement the hybrid CNN-LSTM algorithm
 **Weaknesses:**
 - No access to original features for domain-specific engineering
 - Synthetic data (SMOTE) may not capture all real fraud patterns
-- Model performance dependent on historical patterns
 
 ---
 
@@ -92,7 +83,7 @@ These metrics show how much more of an improvement the hybrid CNN-LSTM algorithm
 
 - Challenge 2: Recall vs Precision Trade-off
 
-      Problem: High recall needed (catch frauds) but false alarms hurt UX
+      Problem: High recall needed (to catch frauds) but false alarms were high
       Solution: Threshold optimization on validation set
       Result: Achieved balance suitable for production deployment
 
@@ -101,10 +92,10 @@ These metrics show how much more of an improvement the hybrid CNN-LSTM algorithm
 ## 5. Installation
 ### Prerequisites
 
-Python 3.8 or higher
-pip package manager
-8GB+ RAM recommended
-(Optional) CUDA-compatible GPU for faster training
+- Python 3.8 or higher
+- pip package manager
+- 8GB+ RAM recommended
+- 500 GB SDD/HDD Recommended for storing app files
 
 ### Create Virtual Environment
 On macOS/Linux:
@@ -126,19 +117,27 @@ On Windows:
 
       pip install -r requirements.txt
 
-### Start the backend
+### Start the servers
 
+To run the servers, ensure you navigate to the required directory first before running the correct command. Below are the commands to move to the directories and to start the backend and web servers.
+
+### Start the backend
+      cd backend
       python app.py
 
 ### Start Frontend: To run both admin and customer, ensure both run on their own local web server port.
+      cd frontend/admin/admin-dashboard
+      npm start
 
+
+      cd frontend/customer/customer-portal
       npm start
 ---
 
 ## 6. Conclusion
 
 
-**Key Achievement:** Despite high imbalanced data and difficulty in learning very complec patterns, the system achieved very high metric values showing great potential .
+**Key Achievement:** Despite high imbalanced data and difficulty in learning very complex patterns, the system achieved very high metric values showing great potential.
 
 ### Future Improvements
 - Model Explainability
