@@ -28,7 +28,7 @@ CORS(app, resources={r"/api/*": {"origins": "*"}})
 app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY', 'dev-secret-key-change-in-production')
 app.config['SQLALCHEMY_DATABASE_URI'] = os.environ.get(
     'DATABASE_URL',
-    'DATABASE_URL'
+    'mysql+pymysql://root:DBPASSWORD@localhost:3306/fraud_detection'
 )
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 app.config['SQLALCHEMY_ECHO'] = False
@@ -37,7 +37,7 @@ db = SQLAlchemy(app)
 bcrypt = Bcrypt(app)
 
 # ============================================================================
-# DATABASE MODELS (Keep your existing models)
+# DATABASE MODELS
 # ============================================================================
 def _get_status_message(status, prediction):
     """Generate user-friendly status message"""
@@ -134,8 +134,8 @@ class CreditCard(db.Model):
     monthly_limit = db.Column(db.Float, default=500000.00)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     
-    def to_dict(self):
-        return {
+    def to_dict(self, include_spending=True):
+        result = {
             'id': self.id,
             'card_number': self.card_number,
             'cardholder_name': self.cardholder_name,
@@ -149,6 +149,21 @@ class CreditCard(db.Model):
             'daily_limit': self.daily_limit,
             'balance': 0
         }
+        
+        # Calculate daily spending if requested
+        if include_spending:
+            today_start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+            today_transactions = Transaction.query.filter(
+                Transaction.card_id == self.id,
+                Transaction.timestamp >= today_start,
+                Transaction.status == 'approved'
+            ).all()
+            daily_spent = sum(t.amount for t in today_transactions)
+            
+            result['daily_spent'] = daily_spent
+            result['daily_remaining'] = self.daily_limit - daily_spent
+        
+        return result
 
 
 class Transaction(db.Model):
@@ -177,6 +192,23 @@ class Transaction(db.Model):
     card = db.relationship('CreditCard', backref='transactions')
     
     def to_dict(self):
+        # Check if this transaction has an active report
+        active_report = UserReport.query.filter_by(
+            transaction_id=self.id,
+            is_resolved=False
+        ).first()
+        
+        resolved_report = UserReport.query.filter_by(
+            transaction_id=self.id,
+            is_resolved=True
+        ).first()
+        
+        report_status = None
+        if resolved_report:
+            report_status = 'resolved'
+        elif active_report:
+            report_status = 'pending'
+        
         return {
             'id': self.id,
             'transaction_id': self.transaction_id,
@@ -188,8 +220,101 @@ class Transaction(db.Model):
             'fraud_confidence': self.fraud_confidence,
             'status': self.status,
             'timestamp': self.timestamp.isoformat() if self.timestamp else None,
-            'customer_name': f"{self.customer.first_name} {self.customer.last_name}" if self.customer else None
+            'customer_name': f"{self.customer.first_name} {self.customer.last_name}" if self.customer else None,
+            'report_status': report_status
         }
+
+class UserReport(db.Model):
+    __tablename__ = 'user_reports'
+    
+    id = db.Column(db.Integer, primary_key=True)
+    transaction_id = db.Column(db.Integer, db.ForeignKey('transactions.id'), nullable=False)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    reason = db.Column(db.Text, nullable=True)
+    reported_at = db.Column(db.DateTime, default=datetime.utcnow)
+    is_resolved = db.Column(db.Boolean, default=False)
+    resolved_at = db.Column(db.DateTime, nullable=True)
+    resolved_by = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=True)
+    admin_notes = db.Column(db.Text, nullable=True)
+    
+    # Relationships
+    transaction = db.relationship('Transaction', backref='user_reports')
+    reporter = db.relationship('User', foreign_keys=[user_id], backref='reports_made')
+    resolver = db.relationship('User', foreign_keys=[resolved_by], backref='reports_resolved')
+
+class Merchant(db.Model):
+    __tablename__ = 'merchants'
+    
+    id = db.Column(db.Integer, primary_key=True)
+    merchant_name = db.Column(db.String(200), unique=True, nullable=False)
+    total_transactions = db.Column(db.Integer, default=0)
+    fraudulent_transactions = db.Column(db.Integer, default=0)
+    total_amount = db.Column(db.Float, default=0.0)
+    fraudulent_amount = db.Column(db.Float, default=0.0)
+    fraud_percentage = db.Column(db.Float, default=0.0)
+    is_blocked = db.Column(db.Boolean, default=False)
+    blocked_at = db.Column(db.DateTime)
+    blocked_by = db.Column(db.Integer, db.ForeignKey('users.id'))
+    first_seen = db.Column(db.DateTime, default=datetime.utcnow)
+    last_transaction = db.Column(db.DateTime, default=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    
+    def update_statistics(self):
+        """Recalculate fraud statistics from transactions"""
+        transactions = Transaction.query.filter_by(merchant_name=self.merchant_name).all()
+        
+        self.total_transactions = len(transactions)
+        self.fraudulent_transactions = sum(1 for t in transactions if t.is_fraud_predicted)
+        self.total_amount = sum(t.amount for t in transactions)
+        self.fraudulent_amount = sum(t.amount for t in transactions if t.is_fraud_predicted)
+        self.fraud_percentage = (self.fraudulent_transactions / self.total_transactions * 100) if self.total_transactions > 0 else 0
+        
+        if transactions:
+            self.first_seen = min(t.timestamp for t in transactions)
+            self.last_transaction = max(t.timestamp for t in transactions)
+    
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'merchant_name': self.merchant_name,
+            'total_transactions': self.total_transactions,
+            'fraudulent_transactions': self.fraudulent_transactions,
+            'total_amount': self.total_amount,
+            'fraudulent_amount': self.fraudulent_amount,
+            'fraud_percentage': round(self.fraud_percentage, 2),
+            'is_blocked': self.is_blocked,
+            'blocked_at': self.blocked_at.isoformat() if self.blocked_at else None,
+            'first_seen': self.first_seen.isoformat() if self.first_seen else None,
+            'last_transaction': self.last_transaction.isoformat() if self.last_transaction else None
+        }
+
+class BlockedMerchant(db.Model):
+    __tablename__ = 'blocked_merchants'
+    
+    id = db.Column(db.Integer, primary_key=True)
+    merchant_name = db.Column(db.String(200), nullable=False)
+    reason = db.Column(db.Text)
+    blocked_by = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    blocked_at = db.Column(db.DateTime, default=datetime.utcnow)
+    is_active = db.Column(db.Boolean, default=True)
+    unblocked_at = db.Column(db.DateTime)
+    unblocked_by = db.Column(db.Integer, db.ForeignKey('users.id'))
+    
+    blocker = db.relationship('User', foreign_keys=[blocked_by], backref='merchants_blocked')
+    unblocker = db.relationship('User', foreign_keys=[unblocked_by])
+    
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'merchant_name': self.merchant_name,
+            'reason': self.reason,
+            'blocked_by': self.blocked_by,
+            'blocked_at': self.blocked_at.isoformat() if self.blocked_at else None,
+            'is_active': self.is_active,
+            'unblocked_at': self.unblocked_at.isoformat() if self.unblocked_at else None,
+            'unblocked_by': self.unblocked_by
+        }
+
 class LimitChangeRequest(db.Model):
     __tablename__ = 'limit_change_requests'
     
@@ -273,29 +398,63 @@ class EnhancedOnlineFraudDetectionModel:
                 print("⚠ Model file not found. Using fallback predictions.")
                 return False
             
+            # Load pickle files with error handling for version compatibility
             scaler_path = 'ml_models/online_scaler.pkl'
             if os.path.exists(scaler_path):
-                with open(scaler_path, 'rb') as f:
-                    self.scaler = pickle.load(f)
-                print("✓ Scaler loaded successfully")
+                try:
+                    with open(scaler_path, 'rb') as f:
+                        self.scaler = pickle.load(f, encoding='latin1')
+                    print("✓ Scaler loaded successfully")
+                except Exception as e:
+                    print(f"⚠ Error loading scaler: {str(e)}")
+                    print("  → Trying alternative loading method...")
+                    try:
+                        import joblib
+                        self.scaler = joblib.load(scaler_path)
+                        print("✓ Scaler loaded with joblib")
+                    except:
+                        print("  → Scaler loading failed. ML predictions may be affected.")
+                        self.scaler = None
             
             features_path = 'ml_models/online_features.pkl'
             if os.path.exists(features_path):
-                with open(features_path, 'rb') as f:
-                    self.feature_names = pickle.load(f)
-                print("✓ Feature names loaded successfully")
+                try:
+                    with open(features_path, 'rb') as f:
+                        self.feature_names = pickle.load(f, encoding='latin1')
+                    print("✓ Feature names loaded successfully")
+                except Exception as e:
+                    print(f"⚠ Error loading features: {str(e)}")
+                    try:
+                        import joblib
+                        self.feature_names = joblib.load(features_path)
+                        print("✓ Feature names loaded with joblib")
+                    except:
+                        print("  → Feature names loading failed. Using defaults.")
+                        self.feature_names = None
             
             encoders_path = 'ml_models/online_encoders.pkl'
             if os.path.exists(encoders_path):
-                with open(encoders_path, 'rb') as f:
-                    self.encoders = pickle.load(f)
-                print("✓ Encoders loaded successfully")
+                try:
+                    with open(encoders_path, 'rb') as f:
+                        self.encoders = pickle.load(f, encoding='latin1')
+                    print("✓ Encoders loaded successfully")
+                except Exception as e:
+                    print(f"⚠ Error loading encoders: {str(e)}")
+                    try:
+                        import joblib
+                        self.encoders = joblib.load(encoders_path)
+                        print("✓ Encoders loaded with joblib")
+                    except:
+                        print("  → Encoders loading failed. Continuing without them.")
+                        self.encoders = None
             
             return True
         except Exception as e:
             print(f"✗ Error loading model: {str(e)}")
+            import traceback
+            traceback.print_exc()
             return False
-    
+
     def preprocess_name(self, name):
         """Normalize name for comparison"""
         if not name or pd.isna(name):
@@ -376,7 +535,8 @@ class EnhancedOnlineFraudDetectionModel:
             
             if card_transactions:
                 last_trans = card_transactions[0]
-                time_diff = (datetime.utcnow() - last_trans.timestamp).total_seconds()
+                # Use created_at from last transaction and current time
+                time_diff = (datetime.utcnow() - last_trans.created_at).total_seconds()
                 stats['time_since_last_trans'] = max(time_diff, 0)
             else:
                 stats['time_since_last_trans'] = 86400
@@ -696,21 +856,53 @@ class EnhancedOnlineFraudDetectionModel:
             raise
     
     def predict(self, transaction_data, user, card):
-        """Predict fraud probability with HYBRID approach: ML + Business Rules"""
+        """Predict fraud probability - ML primary with velocity rule enhancement"""
         try:
-            # First, run the ML model prediction
+            print("\n" + "="*80)
+            print("🔍 FRAUD DETECTION ANALYSIS STARTING")
+            print("="*80)
+            
+            # Run the ML model prediction
+            print("\n[STEP 1] Running ML Model Prediction...")
             ml_prediction = self._ml_predict(transaction_data, user, card)
             
-            # Then, run business rules to catch what ML misses
-            rule_prediction = self._rule_based_predict(transaction_data, user, card)
+            # Get customer stats for velocity check
+            customer_stats = self.get_customer_history_stats(user.id, card.id)
+            time_since = customer_stats['time_since_last_trans']
             
-            # HYBRID: Take the MAXIMUM of ML and rule-based predictions
-            # This ensures we catch fraud that either system detects
-            final_probability = max(ml_prediction['fraud_probability'], rule_prediction['fraud_probability'])
+            # Start with ML prediction
+            final_probability = ml_prediction['fraud_probability']
+            all_risk_factors = ml_prediction.get('risk_factors', [])
+            velocity_boost = 0.0
+            
+            # Only apply velocity rules for quick consecutive transactions
+            print(f"\n[STEP 2] Checking Velocity (time since last: {time_since:.0f}s)...")
+            
+            if time_since < 60:  # Less than 1 minute - add significant boost
+                velocity_boost = 0.35
+                all_risk_factors.append("⚠️ Very quick succession (<1 min)")
+                print(f"   ⚠️ VELOCITY BOOST: +{velocity_boost:.2f} (Very quick succession)")
+            elif time_since < 300:  # Less than 5 minutes - add moderate boost
+                # Check for multiple transactions
+                recent_transactions = Transaction.query.filter(
+                    Transaction.card_id == card.id,
+                    Transaction.timestamp >= datetime.utcnow() - timedelta(seconds=300)
+                ).count()
+                
+                if recent_transactions >= 2:
+                    velocity_boost = 0.25
+                    all_risk_factors.append(f"⚠️ Multiple quick transactions ({recent_transactions + 1} in 5 min)")
+                    print(f"   ⚠️ VELOCITY BOOST: +{velocity_boost:.2f} (Multiple transactions)")
+                else:
+                    velocity_boost = 0.15
+                    all_risk_factors.append("⚠️ Quick succession (<5 min)")
+                    print(f"   ⚠️ VELOCITY BOOST: +{velocity_boost:.2f} (Quick succession)")
+            else:
+                print(f"   ✓ Normal velocity - no boost applied")
+            
+            # Apply velocity boost to ML prediction
+            final_probability = min(final_probability + velocity_boost, 0.99)
             is_fraud = final_probability > 0.5
-            
-            # Combine risk factors from both systems
-            all_risk_factors = list(set(ml_prediction.get('risk_factors', []) + rule_prediction.get('risk_factors', [])))
             
             # Determine confidence
             if final_probability > 0.9 or final_probability < 0.1:
@@ -719,15 +911,92 @@ class EnhancedOnlineFraudDetectionModel:
                 confidence = "medium"
             else:
                 confidence = "low"
+
+    # 🐛 DEBUG: DECISION ANALYSIS
+
+            print("\n" + "="*80)
+            print("📊 FRAUD DETECTION DECISION")
+            print("="*80)
             
-            # Determine which system triggered the alert
-            if rule_prediction['fraud_probability'] > ml_prediction['fraud_probability']:
-                method = 'hybrid_rule_based'
-                print(f"[HYBRID] Rule-based system overriding ML: {rule_prediction['fraud_probability']:.2%} > {ml_prediction['fraud_probability']:.2%}")
-            elif ml_prediction['fraud_probability'] > 0:
-                method = 'hybrid_ml_model'
+            ml_score = ml_prediction['fraud_probability']
+            
+            print(f"\n🤖 ML Model Score:        {ml_score:.4f} ({ml_score*100:.2f}%)")
+            print(f"⚡ Velocity Boost:        +{velocity_boost:.4f} (+{velocity_boost*100:.2f}%)")
+            print(f"🎯 Final Score:           {final_probability:.4f} ({final_probability*100:.2f}%)")
+            
+            if velocity_boost > 0:
+                method = 'ml_with_velocity'
+                print(f"\n⚡ ML + VELOCITY - Velocity boost applied to ML prediction")
             else:
-                method = 'hybrid_combined'
+                method = 'ml_only'
+                print(f"\n🤖 ML ONLY - Pure ML prediction")
+            
+            # ========================================================================
+            # DEBUG: ML MODEL FEATURES IMPORTANCE
+            # ========================================================================
+            if ml_score > 0:
+                print("\n" + "-"*80)
+                print("🔬 ML MODEL - KEY FEATURES DETECTED")
+                print("-"*80)
+                features_used = ml_prediction.get('features_used', {})
+                
+                # Identify high-impact features
+                print("\n High-Impact Features:")
+                
+                if features_used.get('name_similarity', 1) < 0.8:
+                    name_sim = features_used.get('name_similarity', 1)
+                    print(f"  ⚠️  Name Similarity: {name_sim:.2%} (LOW - potential fraud indicator)")
+                else:
+                    print(f"  ✓ Name Similarity: {features_used.get('name_similarity', 1):.2%} (Match)")
+                
+                amt_vs_avg = features_used.get('amount_vs_avg', 1)
+                if amt_vs_avg > 3:
+                    print(f"  ⚠️  Amount vs Average: {amt_vs_avg:.2f}x (HIGH - unusual spending)")
+                else:
+                    print(f"  ✓ Amount vs Average: {amt_vs_avg:.2f}x (Normal)")
+                
+                if features_used.get('is_late_night', 0) == 1:
+                    print(f"  ⚠️  Late Night Transaction: YES (risky timing)")
+                
+                trans_count = features_used.get('transaction_count', 0)
+                if trans_count < 5:
+                    print(f"  ⚠️  Transaction History: {trans_count} transactions (Limited history)")
+                else:
+                    print(f"  ✓ Transaction History: {trans_count} transactions")
+                
+                time_since = features_used.get('time_since_last', float('inf'))
+                if time_since < 300:  # Less than 5 minutes
+                    print(f"  ⚠️  Velocity: {time_since:.0f}s since last transaction (HIGH - quick succession)")
+                
+                cat_risk = features_used.get('category_risk', 0)
+                if cat_risk > 0.05:
+                    print(f"  ⚠️  Category Risk Score: {cat_risk:.2%} (High-risk category)")
+            else:
+                print("\n⚠️  ML MODEL DID NOT MAKE A PREDICTION (score = 0)")
+                print("    Possible reasons:")
+                print("    - Model not loaded")
+                print("    - Model prediction failed")
+                print("    - Falling back to rule-based only")
+            
+        
+            print("\n" + "="*80)
+            print(" FINAL DECISION")
+            print("="*80)
+            print(f"\nFraud Detected: {'🚨 YES' if is_fraud else '✅ NO'}")
+            print(f"Final Probability: {final_probability:.4f} ({final_probability*100:.2f}%)")
+            print(f"Confidence Level: {confidence.upper()}")
+            print(f"Decision Method: {method}")
+            
+            if all_risk_factors:
+                print(f"\n⚠️  Risk Factors Identified ({len(all_risk_factors)}):")
+                for i, factor in enumerate(all_risk_factors[:10], 1):  # Show top 10
+                    print(f"  {i}. {factor}")
+                if len(all_risk_factors) > 10:
+                    print(f"  ... and {len(all_risk_factors) - 10} more")
+            else:
+                print("\n No specific risk factors identified")
+            
+            print("="*80 + "\n")
             
             result = {
                 'is_fraud': bool(is_fraud),
@@ -737,17 +1006,13 @@ class EnhancedOnlineFraudDetectionModel:
                 'risk_factors': all_risk_factors,
                 'features_used': ml_prediction.get('features_used', {}),
                 'ml_score': ml_prediction['fraud_probability'],
-                'rule_score': rule_prediction['fraud_probability']
+                'velocity_boost': velocity_boost
             }
-            
-            print(f"[HYBRID PREDICTION] ML: {ml_prediction['fraud_probability']:.2%}, Rules: {rule_prediction['fraud_probability']:.2%}, Final: {final_probability:.2%}")
-            print(f"[PREDICTION] Fraud: {is_fraud}, Probability: {final_probability:.2%}, Confidence: {confidence}")
-            print(f"[RISK FACTORS] {', '.join(all_risk_factors) if all_risk_factors else 'None'}")
             
             return result
             
         except Exception as e:
-            print(f"[ERROR] Error in prediction: {str(e)}")
+            print(f"\n[ERROR] Error in prediction: {str(e)}")
             import traceback
             traceback.print_exc()
             return self._fallback_prediction(transaction_data, user, card)
@@ -756,17 +1021,130 @@ class EnhancedOnlineFraudDetectionModel:
     def _ml_predict(self, transaction_data, user, card):
         """Original ML model prediction"""
         try:
-            if not self.model or not self.scaler:
+            # ========================================================================
+            # 🐛 DEBUG: ML MODEL STATUS CHECK
+            # ========================================================================
+            print("\n🤖 ML MODEL STATUS:")
+            print(f"   Model Loaded: {'✅ YES' if self.model else '❌ NO'}")
+            print(f"   Scaler Loaded: {'✅ YES' if self.scaler else '❌ NO'}")
+            print(f"   Feature Names Loaded: {'✅ YES' if self.feature_names else '❌ NO'}")
+            
+            # Check if model components are loaded
+            if not self.model:
+                print("\n❌ ML MODEL NOT LOADED - Using rule-based only")
+                print("   Action: Install model files in ml_models/ directory")
                 return {'fraud_probability': 0.0, 'risk_factors': [], 'features_used': {}}
             
+            if not self.scaler:
+                print("\n⚠️  WARNING: Scaler not loaded - ML predictions will be inaccurate")
+            
+            print("\n🔄 Preprocessing transaction features...")
             features_df, feature_dict = self.preprocess_online_transaction(
                 transaction_data, user, card
             )
             
-            features_scaled = self.scaler.transform(features_df)
-            features_reshaped = features_scaled.reshape(1, 1, features_scaled.shape[1])
+            print(f"   ✓ Extracted {len(feature_dict)} features")
             
+            # If scaler exists, use it; otherwise use raw features
+            if self.scaler:
+                features_scaled = self.scaler.transform(features_df)
+                print("   ✓ Features scaled successfully")
+            else:
+                print("   ⚠️  Using unscaled features - predictions may be unreliable")
+                features_scaled = features_df.values
+            
+            # ===================================================================
+            # FIX: Auto-detect if model expects 2D or 3D input
+            # ===================================================================
+            try:
+                expected_shape = self.model.input_shape
+                print(f"\n🔍 Model Input Shape Detection:")
+                print(f"   Expected Shape: {expected_shape}")
+                
+                # If model expects 3D input (batch, features, channels) - CNN
+                if len(expected_shape) == 3:
+                    # CNN expects (batch, features, channels) = (1, 26, 1)
+                    features_reshaped = features_scaled.reshape(1, features_scaled.shape[1], 1)
+                    print(f"   ✓ Detected CNN model - Using 3D shape: {features_reshaped.shape}")
+                # If model expects 2D input (batch, features) - Dense/Standard
+                else:
+                    features_reshaped = features_scaled
+                    print(f"   ✓ Detected Dense model - Using 2D shape: {features_reshaped.shape}")
+            except Exception as shape_error:
+                # Fallback: try 2D first (most common)
+                features_reshaped = features_scaled
+                print(f"   ⚠️  Could not detect shape, using 2D (default): {features_reshaped.shape}")
+                print(f"   Debug: {str(shape_error)}")
+            
+            # Make prediction
+            print("\n🧠 Running neural network prediction...")
             fraud_probability = float(self.model.predict(features_reshaped, verbose=0)[0][0])
+            
+            print(f"   ✅ ML MODEL PREDICTION COMPLETE")
+            print(f"   Raw Probability: {fraud_probability:.6f}")
+            print(f"   Percentage: {fraud_probability*100:.2f}%")
+            
+            # ========================================================================
+            # SAFETY CHECK: Detect if model is broken or undertrained
+            # ========================================================================
+            amt_vs_avg = feature_dict.get('amt_vs_customer_avg', 1)
+            time_since = feature_dict.get('time_since_last_trans', float('inf'))
+            trans_count = feature_dict.get('customer_trans_count', 0)
+            
+            # If model gives near-zero probability but we have extreme red flags, override
+            if fraud_probability < 0.01:  # Less than 1%
+                safety_score = 0.0
+                safety_reasons = []
+                
+                # Check for obvious fraud patterns
+                if amt_vs_avg > 100:  # 100x above average
+                    safety_score += 0.7
+                    safety_reasons.append("EXTREME amount spike (>100x average)")
+                elif amt_vs_avg > 50:  # 50x above average
+                    safety_score += 0.6
+                    safety_reasons.append("Very high amount spike (>50x average)")
+                elif amt_vs_avg > 20:  # 20x above average
+                    safety_score += 0.5
+                    safety_reasons.append("High amount spike (>20x average)")
+                elif amt_vs_avg > 10:  # 10x above average
+                    safety_score += 0.4
+                    safety_reasons.append("Significant amount spike (>10x average)")
+                
+                # Velocity check
+                if time_since < 60:  # Less than 1 minute
+                    safety_score += 0.45
+                    safety_reasons.append("Extremely fast transaction (<1 min)")
+                elif time_since < 300:  # Less than 5 minutes
+                    safety_score += 0.30
+                    safety_reasons.append("Fast transaction (<5 min)")
+                
+                # New customer check
+                if trans_count < 5 and amt_vs_avg > 5:
+                    safety_score += 0.2
+                    safety_reasons.append("New customer with unusual amount")
+                
+                if safety_score > 0:
+                    print(f"\n🛡️  SAFETY OVERRIDE TRIGGERED:")
+                    print(f"   Model gave: {fraud_probability:.6f} (near zero)")
+                    print(f"   But detected critical fraud patterns!")
+                    print(f"   Safety score: {safety_score:.2f}")
+                    for reason in safety_reasons:
+                        print(f"   ⚠️  {reason}")
+                    
+                    # Override with safety score
+                    fraud_probability = min(safety_score, 0.95)
+                    print(f"   📈 Adjusted probability: {fraud_probability:.4f} ({fraud_probability*100:.2f}%)")
+            
+            # ========================================================================
+            # DEBUG: 
+            # ========================================================================
+            print("\n📊 KEY FEATURES ANALYZED BY ML MODEL:")
+            print(f"   Name Similarity: {feature_dict.get('name_similarity', 0):.2%}")
+            print(f"   Amount vs Customer Avg: {feature_dict.get('amt_vs_customer_avg', 1):.2f}x")
+            print(f"   Transaction Count: {feature_dict.get('customer_trans_count', 0)}")
+            print(f"   Time Since Last: {feature_dict.get('time_since_last_trans', 0):.0f}s")
+            print(f"   Is Late Night: {'Yes' if feature_dict.get('is_late_night', 0) else 'No'}")
+            print(f"   Category Risk: {feature_dict.get('category_risk_score', 0):.2%}")
             
             risk_factors = self._identify_risk_factors(feature_dict, fraud_probability)
             
@@ -783,117 +1161,236 @@ class EnhancedOnlineFraudDetectionModel:
                 }
             }
         except Exception as e:
-            print(f"[ERROR] ML prediction failed: {str(e)}")
+            print(f"\n❌ ML PREDICTION FAILED: {str(e)}")
+            import traceback
+            traceback.print_exc()
+            print("\n⚠️  Falling back to rule-based analysis only")
             return {'fraud_probability': 0.0, 'risk_factors': [], 'features_used': {}}
-
-    def _rule_based_predict(self, transaction_data, user, card):
-        """Business rules to catch extreme cases the ML model misses"""
-        amount = float(transaction_data.get('amount', 0))
-        hour = datetime.now().hour
         
-        risk_score = 0.0
-        risk_factors = []
+    # def _rule_based_predict(self, transaction_data, user, card):
+    #     """Business rules to catch extreme cases the ML model misses"""
+    #     print("\n📋 RULE-BASED SYSTEM ANALYSIS:")
+    #     print("   Checking 7 critical fraud rules...")
         
-        # Get customer history
-        customer_stats = self.get_customer_history_stats(user.id, card.id)
+    #     amount = float(transaction_data.get('amount', 0))
+    #     hour = datetime.now().hour
         
-        # RULE 1: Name mismatch (CRITICAL)
-        account_name = f"{user.first_name} {user.last_name}"
-        card_name = card.cardholder_name
-        name_sim = self.calculate_name_similarity(card_name, account_name)
+    #     risk_score = 0.0
+    #     risk_factors = []
+    #     rules_triggered = []
         
-        if name_sim < 0.3:
-            risk_score += 0.6
-            risk_factors.append(f"🚨 CRITICAL: Name mismatch (similarity: {name_sim:.0%})")
-        elif name_sim < 0.5:
-            risk_score += 0.4
-            risk_factors.append(f"⚠️ Name mismatch detected (similarity: {name_sim:.0%})")
-        elif name_sim < 0.7:
-            risk_score += 0.2
-            risk_factors.append(f"⚠️ Names partially different (similarity: {name_sim:.0%})")
+    #     # Get customer history
+    #     customer_stats = self.get_customer_history_stats(user.id, card.id)
         
-        # RULE 2: Extreme amount deviation (THIS IS THE KEY FIX!)
-        if customer_stats['avg_amount'] > 0:
-            amt_ratio = amount / customer_stats['avg_amount']
+    #     print(f"\n   Customer Context:")
+    #     print(f"   - Transaction Count: {customer_stats['customer_trans_count']}")
+    #     print(f"   - Average Amount: ${customer_stats['avg_amount']:,.2f}")
+    #     print(f"   - Current Amount: ${amount:,.2f}")
+        
+    #     # RULE 1: Name mismatch (CRITICAL)
+    #     print(f"\n   [RULE 1] Name Mismatch Check...")
+    #     account_name = f"{user.first_name} {user.last_name}"
+    #     card_name = card.cardholder_name
+    #     name_sim = self.calculate_name_similarity(card_name, account_name)
+        
+    #     print(f"   Account Name: {account_name}")
+    #     print(f"   Card Name: {card_name}")
+    #     print(f"   Similarity: {name_sim:.2%}")
+        
+    #     if name_sim < 0.3:
+    #         risk_score += 0.6
+    #         risk_factors.append(f"🚨 CRITICAL: Name mismatch (similarity: {name_sim:.0%})")
+    #         rules_triggered.append("RULE 1: Critical Name Mismatch")
+    #         print(f"   ❌ TRIGGERED: Critical mismatch (+0.6 risk)")
+    #     elif name_sim < 0.5:
+    #         risk_score += 0.4
+    #         risk_factors.append(f"⚠️ Name mismatch detected (similarity: {name_sim:.0%})")
+    #         rules_triggered.append("RULE 1: Name Mismatch")
+    #         print(f"   ⚠️  TRIGGERED: Name mismatch (+0.4 risk)")
+    #     elif name_sim < 0.7:
+    #         risk_score += 0.2
+    #         risk_factors.append(f"⚠️ Names partially different (similarity: {name_sim:.0%})")
+    #         rules_triggered.append("RULE 1: Partial Name Mismatch")
+    #         print(f"   ⚠️  TRIGGERED: Partial mismatch (+0.2 risk)")
+    #     else:
+    #         print(f"   ✓ PASSED: Names match")
+        
+    #     # RULE 2: Extreme amount deviation
+    #     print(f"\n   [RULE 2] Amount Deviation Check...")
+    #     if customer_stats['avg_amount'] > 0:
+    #         amt_ratio = amount / customer_stats['avg_amount']
+    #         print(f"   Amount Ratio: {amt_ratio:.2f}x average")
             
-            # Very aggressive rules for extreme deviations
-            if amt_ratio > 100:  # 100x above average
-                risk_score += 0.8
-                risk_factors.append(f"🚨 CRITICAL: Amount {amt_ratio:.0f}x above average (${amount:,.2f})")
-            elif amt_ratio > 50:  # 50x above average
-                risk_score += 0.7
-                risk_factors.append(f"🚨 EXTREME: Amount {amt_ratio:.0f}x above average (${amount:,.2f})")
-            elif amt_ratio > 20:  # 20x above average
-                risk_score += 0.6
-                risk_factors.append(f"🚨 WARNING: Amount {amt_ratio:.0f}x above average (${amount:,.2f})")
-            elif amt_ratio > 10:  # 10x above average
-                risk_score += 0.5
-                risk_factors.append(f"⚠️ Very high amount: {amt_ratio:.0f}x above average (${amount:,.2f})")
-            elif amt_ratio > 5:  # 5x above average
-                risk_score += 0.3
-                risk_factors.append(f"⚠️ High amount: {amt_ratio:.1f}x above average (${amount:,.2f})")
+    #         # Very aggressive rules for extreme deviations
+    #         if amt_ratio > 100:  # 100x above average
+    #             risk_score += 0.8
+    #             risk_factors.append(f"🚨 CRITICAL: Amount {amt_ratio:.0f}x above average (${amount:,.2f})")
+    #             rules_triggered.append("RULE 2: 100x Amount Spike")
+    #             print(f"   ❌ TRIGGERED: 100x spike (+0.8 risk)")
+    #         elif amt_ratio > 50:  # 50x above average
+    #             risk_score += 0.7
+    #             risk_factors.append(f"🚨 EXTREME: Amount {amt_ratio:.0f}x above average (${amount:,.2f})")
+    #             rules_triggered.append("RULE 2: 50x Amount Spike")
+    #             print(f"   ❌ TRIGGERED: 50x spike (+0.7 risk)")
+    #         elif amt_ratio > 20:  # 20x above average
+    #             risk_score += 0.6
+    #             risk_factors.append(f"🚨 WARNING: Amount {amt_ratio:.0f}x above average (${amount:,.2f})")
+    #             rules_triggered.append("RULE 2: 20x Amount Spike")
+    #             print(f"   ⚠️  TRIGGERED: 20x spike (+0.6 risk)")
+    #         elif amt_ratio > 10:  # 10x above average
+    #             risk_score += 0.5
+    #             risk_factors.append(f"⚠️ Very high amount: {amt_ratio:.0f}x above average (${amount:,.2f})")
+    #             rules_triggered.append("RULE 2: 10x Amount Spike")
+    #             print(f"   ⚠️  TRIGGERED: 10x spike (+0.5 risk)")
+    #         elif amt_ratio > 5:  # 5x above average
+    #             risk_score += 0.3
+    #             risk_factors.append(f"⚠️ High amount: {amt_ratio:.1f}x above average (${amount:,.2f})")
+    #             rules_triggered.append("RULE 2: 5x Amount Spike")
+    #             print(f"   ⚠️  TRIGGERED: 5x spike (+0.3 risk)")
+    #         else:
+    #             print(f"   ✓ PASSED: Amount within normal range")
             
-            # Check against maximum historical amount
-            if amount > customer_stats['max_amount'] * 3 and customer_stats['max_amount'] > 0:
-                risk_score += 0.3
-                risk_factors.append(f"⚠️ Amount 3x higher than historical maximum")
+    #         # Check against maximum historical amount
+    #         if amount > customer_stats['max_amount'] * 3 and customer_stats['max_amount'] > 0:
+    #             risk_score += 0.3
+    #             risk_factors.append(f"⚠️ Amount 3x higher than historical maximum")
+    #             rules_triggered.append("RULE 2: Exceeds Historical Max")
+    #             print(f"   ⚠️  TRIGGERED: 3x historical max (+0.3 risk)")
             
-            # Statistical outlier check
-            if customer_stats['std_amount'] > 0:
-                z_score = (amount - customer_stats['avg_amount']) / customer_stats['std_amount']
-                if abs(z_score) > 10:
-                    risk_score += 0.4
-                    risk_factors.append(f"⚠️ Extreme statistical outlier (z-score: {z_score:.1f})")
-                elif abs(z_score) > 5:
-                    risk_score += 0.2
-                    risk_factors.append(f"⚠️ Statistical outlier (z-score: {z_score:.1f})")
+    #         # Statistical outlier check
+    #         if customer_stats['std_amount'] > 0:
+    #             z_score = (amount - customer_stats['avg_amount']) / customer_stats['std_amount']
+    #             if abs(z_score) > 10:
+    #                 risk_score += 0.4
+    #                 risk_factors.append(f"⚠️ Extreme statistical outlier (z-score: {z_score:.1f})")
+    #                 rules_triggered.append("RULE 2: Extreme Outlier")
+    #                 print(f"   ⚠️  TRIGGERED: Extreme outlier (+0.4 risk)")
+    #             elif abs(z_score) > 5:
+    #                 risk_score += 0.2
+    #                 risk_factors.append(f"⚠️ Statistical outlier (z-score: {z_score:.1f})")
+    #                 rules_triggered.append("RULE 2: Statistical Outlier")
+    #                 print(f"   ⚠️  TRIGGERED: Statistical outlier (+0.2 risk)")
+    #     else:
+    #         print(f"   ⚠️  No historical data for comparison")
         
-        # RULE 3: Large absolute amounts for new/small customers
-        if customer_stats['customer_trans_count'] < 5:
-            if amount > 5000:
-                risk_score += 0.5
-                risk_factors.append(f"⚠️ New customer with very large transaction (${amount:,.2f})")
-            elif amount > 2000:
-                risk_score += 0.3
-                risk_factors.append(f"⚠️ New customer with large transaction (${amount:,.2f})")
+    #     # RULE 3: Large absolute amounts for new/small customers
+    #     print(f"\n   [RULE 3] New Customer Large Amount Check...")
+    #     if customer_stats['customer_trans_count'] < 5:
+    #         print(f"   Customer has only {customer_stats['customer_trans_count']} transactions")
+    #         if amount > 5000:
+    #             risk_score += 0.5
+    #             risk_factors.append(f"⚠️ New customer with very large transaction (${amount:,.2f})")
+    #             rules_triggered.append("RULE 3: New Customer + Very Large Amount")
+    #             print(f"   ⚠️  TRIGGERED: >$5000 for new customer (+0.5 risk)")
+    #         elif amount > 2000:
+    #             risk_score += 0.3
+    #             risk_factors.append(f"⚠️ New customer with large transaction (${amount:,.2f})")
+    #             rules_triggered.append("RULE 3: New Customer + Large Amount")
+    #             print(f"   ⚠️  TRIGGERED: >$2000 for new customer (+0.3 risk)")
+    #         else:
+    #             print(f"   ✓ PASSED: Amount acceptable for new customer")
+    #     else:
+    #         print(f"   ✓ PASSED: Established customer ({customer_stats['customer_trans_count']} transactions)")
         
-        # RULE 4: Large amounts + late night
-        if (hour >= 23 or hour <= 4):
-            if amount > 1000:
-                risk_score += 0.3
-                risk_factors.append(f"⚠️ Large late-night transaction (${amount:,.2f} at {hour}:00)")
-            else:
-                risk_score += 0.15
-                risk_factors.append(f"⚠️ Late night transaction ({hour}:00)")
+    #     # RULE 4: Large amounts + late night
+    #     print(f"\n   [RULE 4] Late Night Transaction Check...")
+    #     print(f"   Current Hour: {hour}:00")
+    #     if (hour >= 23 or hour <= 4):
+    #         if amount > 1000:
+    #             risk_score += 0.3
+    #             risk_factors.append(f"⚠️ Large late-night transaction (${amount:,.2f} at {hour}:00)")
+    #             rules_triggered.append("RULE 4: Large Late Night Transaction")
+    #             print(f"   ⚠️  TRIGGERED: Large amount at night (+0.3 risk)")
+    #         else:
+    #             risk_score += 0.15
+    #             risk_factors.append(f"⚠️ Late night transaction ({hour}:00)")
+    #             rules_triggered.append("RULE 4: Late Night Transaction")
+    #             print(f"   ⚠️  TRIGGERED: Late night time (+0.15 risk)")
+    #     else:
+    #         print(f"   ✓ PASSED: Normal business hours")
         
-        # RULE 5: Velocity - multiple transactions quickly
-        if customer_stats['time_since_last_trans'] < 300:  # Less than 5 minutes
-            risk_score += 0.25
-            time_min = customer_stats['time_since_last_trans'] / 60
-            risk_factors.append(f"⚠️ Quick succession ({time_min:.1f} minutes since last)")
+    #     # RULE 5: Velocity - multiple transactions quickly
+    #     print(f"\n   [RULE 5] Velocity Check...")
+    #     time_since = customer_stats['time_since_last_trans']
+    #     print(f"   Time Since Last Transaction: {time_since:.0f}s")
+        
+    #     # Check how many transactions in the last 5 minutes
+    #     recent_transactions = Transaction.query.filter(
+    #         Transaction.card_id == card.id,
+    #         Transaction.timestamp >= datetime.utcnow() - timedelta(seconds=300)
+    #     ).count()
+        
+    #     print(f"   Transactions in last 5 minutes: {recent_transactions}")
+        
+    #     if time_since < 60:  # Less than 1 minute - very suspicious
+    #         risk_score += 0.45
+    #         risk_factors.append(f"⚠️ Very quick succession")
+    #         rules_triggered.append("RULE 5: Very High Velocity (<1 min)")
+    #         print(f"   ⚠️  TRIGGERED: <1 min since last (+0.45 risk)")
+    #     elif time_since < 300:  # Less than 5 minutes
+    #         risk_score += 0.30
+    #         risk_factors.append(f"⚠️ Quick succession")
+    #         rules_triggered.append("RULE 5: High Velocity")
+    #         print(f"   ⚠️  TRIGGERED: <5 min since last (+0.30 risk)")
             
-            # Even worse if also large amount
-            if amount > customer_stats['avg_amount'] * 2:
-                risk_score += 0.15
-                risk_factors.append(f"⚠️ Large amount + quick succession")
+    #         # Multiple quick transactions in succession
+    #         if recent_transactions >= 2:
+    #             risk_score += 0.25
+    #             risk_factors.append(f"⚠️ {recent_transactions + 1} transactions in 5 minutes")
+    #             rules_triggered.append("RULE 5: Multiple Quick Transactions")
+    #             print(f"   ⚠️  TRIGGERED: {recent_transactions + 1} transactions in 5 min (+0.25 risk)")
+            
+    #         # Even worse if also large amount
+    #         if amount > customer_stats['avg_amount'] * 2:
+    #             risk_score += 0.15
+    #             risk_factors.append(f"⚠️ Large amount + quick succession")
+    #             rules_triggered.append("RULE 5: High Velocity + Large Amount")
+    #             print(f"   ⚠️  TRIGGERED: Large amount too (+0.15 risk)")
+    #     else:
+    #         print(f"   ✓ PASSED: Normal transaction velocity")
         
-        # RULE 6: First-time large purchase
-        if customer_stats['customer_trans_count'] == 0 and amount > 1000:
-            risk_score += 0.4
-            risk_factors.append(f"⚠️ First transaction is very large (${amount:,.2f})")
+    #     # RULE 6: First-time large purchase
+    #     print(f"\n   [RULE 6] First Transaction Check...")
+    #     if customer_stats['customer_trans_count'] == 0:
+    #         print(f"   This is the FIRST transaction")
+    #         if amount > 1000:
+    #             risk_score += 0.4
+    #             risk_factors.append(f"⚠️ First transaction is very large (${amount:,.2f})")
+    #             rules_triggered.append("RULE 6: First Transaction Large")
+    #             print(f"   ⚠️  TRIGGERED: First trans >$1000 (+0.4 risk)")
+    #         else:
+    #             print(f"   ✓ PASSED: First transaction amount acceptable")
+    #     else:
+    #         print(f"   ✓ PASSED: Not first transaction")
         
-        # RULE 7: Exceeds daily limit (should be caught elsewhere, but double-check)
-        if amount > card.daily_limit:
-            risk_score += 0.5
-            risk_factors.append(f"⚠️ Amount exceeds daily limit")
+    #     # RULE 7: Exceeds daily limit
+    #     print(f"\n   [RULE 7] Daily Limit Check...")
+    #     print(f"   Daily Limit: ${card.daily_limit:,.2f}")
+    #     if amount > card.daily_limit:
+    #         risk_score += 0.5
+    #         risk_factors.append(f"⚠️ Amount exceeds daily limit")
+    #         rules_triggered.append("RULE 7: Exceeds Daily Limit")
+    #         print(f"   ⚠️  TRIGGERED: Exceeds limit (+0.5 risk)")
+    #     else:
+    #         print(f"   ✓ PASSED: Within daily limit")
         
-        # Cap probability at 0.95
-        probability = min(risk_score, 0.95)
+    #     # Cap probability at 0.95
+    #     probability = min(risk_score, 0.95)
         
-        return {
-            'fraud_probability': probability,
-            'risk_factors': risk_factors
-        }
+    #     print(f"\n   ═══════════════════════════════════════")
+    #     print(f"   📋 RULE-BASED FINAL SCORE: {probability:.4f} ({probability*100:.2f}%)")
+    #     print(f"   Rules Triggered: {len(rules_triggered)}/7")
+    #     if rules_triggered:
+    #         for i, rule in enumerate(rules_triggered, 1):
+    #             print(f"      {i}. {rule}")
+    #     else:
+    #         print(f"      ✅ All rules passed")
+    #     print(f"   ═══════════════════════════════════════")
+        
+    #     return {
+    #         'fraud_probability': probability,
+    #         'risk_factors': risk_factors
+    #     }
        
     def _identify_risk_factors(self, features, fraud_probability):
         """Identify specific risk factors"""
@@ -912,7 +1409,8 @@ class EnhancedOnlineFraudDetectionModel:
         
         if features.get('is_quick_transaction', 0) == 1:
             time_since = features.get('time_since_last_trans', 0)
-            risk_factors.append(f"Quick succession ({int(time_since)}s since last)")
+            time_min = int(time_since / 60)
+            risk_factors.append(f"Quick succession ({time_min}m since last)")
         
         amt_vs_avg = features.get('amt_vs_customer_avg', 1)
         amount = features.get('amt', 0)
@@ -990,10 +1488,27 @@ class EnhancedOnlineFraudDetectionModel:
             risk_score += 0.2
             risk_factors.append(f"Late night transaction ({hour}:00)")
         
-        # Quick transaction check
-        if customer_stats['time_since_last_trans'] < 300:  # Less than 5 minutes
-            risk_score += 0.2
-            risk_factors.append(f"Quick succession ({customer_stats['time_since_last_trans']:.0f}s since last)")
+        # Quick transaction check with multiple transaction detection
+        time_since = customer_stats['time_since_last_trans']
+        
+        # Check how many transactions in the last 5 minutes
+        recent_transactions = Transaction.query.filter(
+            Transaction.card_id == card.id,
+            Transaction.timestamp >= datetime.utcnow() - timedelta(seconds=300)
+        ).count()
+        
+        if time_since < 60:  # Less than 1 minute
+            risk_score += 0.45
+            risk_factors.append(f"Very quick succession")
+        elif time_since < 300:  # Less than 5 minutes
+            risk_score += 0.30
+            time_min = int(time_since / 60)
+            risk_factors.append(f"Quick succession ({time_min}m since last)")
+            
+            # Multiple transactions
+            if recent_transactions >= 2:
+                risk_score += 0.25
+                risk_factors.append(f"{recent_transactions + 1} transactions in 5 minutes")
         
         probability = min(risk_score, 0.95)
         is_fraud = probability > 0.5
@@ -1010,7 +1525,7 @@ class EnhancedOnlineFraudDetectionModel:
 fraud_model = EnhancedOnlineFraudDetectionModel()
 
 # ============================================================================
-# AUTHENTICATION & OTHER ROUTES (Keep your existing routes)
+# AUTHENTICATION 
 # ============================================================================
 
 def token_required(f):
@@ -1169,7 +1684,7 @@ def add_user_card(current_user):
 
 
 # ============================================================================
-# MAIN TRANSACTION PREDICTION ROUTE - UPDATED FOR ONLINE MODEL
+# MAIN TRANSACTION PREDICTION 
 # ============================================================================
 
 @app.route('/api/transaction/predict', methods=['POST'])
@@ -1212,6 +1727,27 @@ def predict_transaction():
         if card.is_frozen:
             return jsonify({'error': 'Card is frozen'}), 403
         
+        # Check if card is expired
+        current_year = datetime.now().year
+        current_month = datetime.now().month
+        if card.expiry_year < current_year or (card.expiry_year == current_year and card.expiry_month < current_month):
+            print(f"[EXPIRED] Card {card.card_number} expired: {card.expiry_month}/{card.expiry_year}")
+            return jsonify({
+                'error': 'Card expired',
+                'reason': f'This card expired on {card.expiry_month:02d}/{card.expiry_year}',
+                'expired': True
+            }), 403
+        
+        # Check if merchant is blocked
+        merchant_name = transaction_data.get('merchant', '')
+        if check_merchant_blocked(merchant_name):
+            print(f"[BLOCKED] Transaction declined - Merchant '{merchant_name}' is blocked")
+            return jsonify({
+                'error': 'Transaction declined, Merchant is blocked due to fraud activities',
+                'reason': 'This merchant has been blocked due to high fraud activity',
+                'merchant': merchant_name
+            }), 403
+        
         # Check daily limit
         today_start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
         today_transactions = Transaction.query.filter(
@@ -1239,10 +1775,7 @@ def predict_transaction():
         fraud_threshold = settings.fraud_threshold if settings else 0.7
         auto_block_threshold = settings.auto_block_threshold if settings else 0.9
         
-        # ================================================================
-        # RUN FRAUD DETECTION WITH FULL DATABASE INTEGRATION
-        # This now uses comprehensive customer history from database!
-        # ================================================================
+       
         try:
             prediction = fraud_model.predict(transaction_data, user, card)
             print(f"[DEBUG] Prediction result: {prediction}")
@@ -2394,6 +2927,208 @@ def get_users_paginated(current_user):
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
+# ============================================================================
+# MERCHANT MANAGEMENT ROUTES
+# ============================================================================
+
+@app.route('/api/admin/merchants/statistics', methods=['GET'])
+@token_required
+@admin_required
+def get_merchant_statistics(current_user):
+    """Get merchant statistics with fraud percentages"""
+    try:
+        page = request.args.get('page', 1, type=int)
+        per_page = request.args.get('per_page', 30, type=int)
+        search = request.args.get('search', '', type=str)
+        sort_by = request.args.get('sort_by', 'fraud_percentage', type=str)  # fraud_percentage, total_transactions, merchant_name
+        sort_order = request.args.get('sort_order', 'desc', type=str)
+        show_blocked = request.args.get('show_blocked', 'all', type=str)  # all, blocked, active
+        
+        # Sync merchant statistics from transactions
+        sync_merchant_statistics()
+        
+        # Build query
+        query = Merchant.query
+        
+        # Apply search filter
+        if search:
+            query = query.filter(Merchant.merchant_name.ilike(f'%{search}%'))
+        
+        # Apply blocked filter
+        if show_blocked == 'blocked':
+            query = query.filter(Merchant.is_blocked == True)
+        elif show_blocked == 'active':
+            query = query.filter(Merchant.is_blocked == False)
+        
+        # Apply sorting
+        if sort_by == 'fraud_percentage':
+            if sort_order == 'desc':
+                query = query.order_by(Merchant.fraud_percentage.desc())
+            else:
+                query = query.order_by(Merchant.fraud_percentage.asc())
+        elif sort_by == 'total_transactions':
+            if sort_order == 'desc':
+                query = query.order_by(Merchant.total_transactions.desc())
+            else:
+                query = query.order_by(Merchant.total_transactions.asc())
+        else:  # merchant_name
+            if sort_order == 'desc':
+                query = query.order_by(Merchant.merchant_name.desc())
+            else:
+                query = query.order_by(Merchant.merchant_name.asc())
+        
+        # Get total count
+        total = query.count()
+        
+        # Apply pagination
+        merchants = query.offset((page - 1) * per_page).limit(per_page).all()
+        
+        return jsonify({
+            'merchants': [m.to_dict() for m in merchants],
+            'total': total,
+            'page': page,
+            'per_page': per_page,
+            'total_pages': (total + per_page - 1) // per_page
+        }), 200
+        
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/admin/merchants/<int:merchant_id>/block', methods=['POST'])
+@token_required
+@admin_required
+def block_merchant(current_user, merchant_id):
+    """Block a merchant from future transactions"""
+    try:
+        data = request.get_json()
+        reason = data.get('reason', 'High fraud rate detected')
+        
+        merchant = Merchant.query.get(merchant_id)
+        if not merchant:
+            return jsonify({'error': 'Merchant not found'}), 404
+        
+        if merchant.is_blocked:
+            return jsonify({'error': 'Merchant is already blocked'}), 400
+        
+        # Block the merchant
+        merchant.is_blocked = True
+        merchant.blocked_at = datetime.utcnow()
+        merchant.blocked_by = current_user.id
+        
+        # Create block record
+        block_record = BlockedMerchant(
+            merchant_name=merchant.merchant_name,
+            reason=reason,
+            blocked_by=current_user.id,
+            is_active=True
+        )
+        
+        db.session.add(block_record)
+        db.session.commit()
+        
+        print(f"[ADMIN ACTION] Admin {current_user.username} blocked merchant '{merchant.merchant_name}' - Reason: {reason}")
+        
+        return jsonify({
+            'message': f'Merchant {merchant.merchant_name} has been blocked',
+            'merchant': merchant.to_dict()
+        }), 200
+        
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/admin/merchants/<int:merchant_id>/unblock', methods=['POST'])
+@token_required
+@admin_required
+def unblock_merchant(current_user, merchant_id):
+    """Unblock a merchant"""
+    try:
+        merchant = Merchant.query.get(merchant_id)
+        if not merchant:
+            return jsonify({'error': 'Merchant not found'}), 404
+        
+        if not merchant.is_blocked:
+            return jsonify({'error': 'Merchant is not blocked'}), 400
+        
+        # Unblock the merchant
+        merchant.is_blocked = False
+        merchant.blocked_at = None
+        merchant.blocked_by = None
+        
+        # Update block record
+        block_record = BlockedMerchant.query.filter_by(
+            merchant_name=merchant.merchant_name,
+            is_active=True
+        ).first()
+        
+        if block_record:
+            block_record.is_active = False
+            block_record.unblocked_at = datetime.utcnow()
+            block_record.unblocked_by = current_user.id
+        
+        db.session.commit()
+        
+        print(f"[ADMIN ACTION] Admin {current_user.username} unblocked merchant '{merchant.merchant_name}'")
+        
+        return jsonify({
+            'message': f'Merchant {merchant.merchant_name} has been unblocked',
+            'merchant': merchant.to_dict()
+        }), 200
+        
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/admin/merchants/sync', methods=['POST'])
+@token_required
+@admin_required
+def sync_merchants(current_user):
+    """Manually sync merchant statistics"""
+    try:
+        sync_merchant_statistics()
+        total_merchants = Merchant.query.count()
+        
+        return jsonify({
+            'message': 'Merchant statistics synchronized successfully',
+            'total_merchants': total_merchants
+        }), 200
+        
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'error': str(e)}), 500
+
+def sync_merchant_statistics():
+    """Sync merchant statistics from transactions"""
+    try:
+        # Get all unique merchant names from transactions
+        merchant_names = db.session.query(Transaction.merchant_name).distinct().all()
+        merchant_names = [name[0] for name in merchant_names]
+        
+        for merchant_name in merchant_names:
+            # Check if merchant exists
+            merchant = Merchant.query.filter_by(merchant_name=merchant_name).first()
+            
+            if not merchant:
+                # Create new merchant record
+                merchant = Merchant(merchant_name=merchant_name)
+                db.session.add(merchant)
+            
+            # Update statistics
+            merchant.update_statistics()
+        
+        db.session.commit()
+        print(f"[SYNC] Synchronized statistics for {len(merchant_names)} merchants")
+        
+    except Exception as e:
+        db.session.rollback()
+        print(f"[ERROR] Failed to sync merchant statistics: {str(e)}")
+        raise
+
+def check_merchant_blocked(merchant_name):
+    """Check if a merchant is blocked"""
+    merchant = Merchant.query.filter_by(merchant_name=merchant_name).first()
+    return merchant and merchant.is_blocked
+
 @app.route('/api/admin/users/<int:user_id>/toggle-status', methods=['POST'])
 @token_required
 @admin_required
@@ -2503,6 +3238,160 @@ def index():
 def not_found(error):
     return jsonify({'error': 'Endpoint not found'}), 404
 
+
+# ============================================================================
+# USER REPORT ENDPOINTS
+# ============================================================================
+
+@app.route('/api/customer/transactions/<int:transaction_id>/report', methods=['POST'])
+@token_required
+def report_transaction(current_user, transaction_id):
+    """Allow customer to report a suspicious transaction"""
+    try:
+        data = request.json
+        reason = data.get('reason', '')
+        
+        # Get the transaction
+        transaction = Transaction.query.get(transaction_id)
+        if not transaction:
+            return jsonify({'error': 'Transaction not found'}), 404
+        
+        # Verify transaction belongs to user
+        if transaction.user_id != current_user.id:
+            return jsonify({'error': 'Unauthorized'}), 403
+        
+        # Check if already reported
+        existing_report = UserReport.query.filter_by(
+            transaction_id=transaction_id,
+            user_id=current_user.id,
+            is_resolved=False
+        ).first()
+        
+        if existing_report:
+            return jsonify({'error': 'Transaction already reported'}), 400
+        
+        # Create report
+        report = UserReport(
+            transaction_id=transaction_id,
+            user_id=current_user.id,
+            reason=reason
+        )
+        db.session.add(report)
+        db.session.commit()
+        
+        print(f"[REPORT] User {current_user.username} reported transaction {transaction.transaction_id}")
+        
+        return jsonify({
+            'message': 'Transaction reported successfully',
+            'report_id': report.id
+        }), 200
+        
+    except Exception as e:
+        db.session.rollback()
+        print(f"[ERROR] Report transaction error: {str(e)}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/admin/reports', methods=['GET'])
+@token_required
+@admin_required
+def get_user_reports(current_user):
+    """Get all user reports for admin"""
+    try:
+        status_filter = request.args.get('status', 'all')  # all, pending, resolved
+        page = int(request.args.get('page', 1))
+        per_page = int(request.args.get('per_page', 20))
+        
+        query = UserReport.query
+        
+        if status_filter == 'pending':
+            query = query.filter_by(is_resolved=False)
+        elif status_filter == 'resolved':
+            query = query.filter_by(is_resolved=True)
+        
+        query = query.order_by(UserReport.reported_at.desc())
+        
+        paginated = query.paginate(page=page, per_page=per_page, error_out=False)
+        
+        reports = []
+        for report in paginated.items:
+            transaction = report.transaction
+            reporter = report.reporter
+            
+            reports.append({
+                'id': report.id,
+                'transaction': {
+                    'id': transaction.id,
+                    'transaction_id': transaction.transaction_id,
+                    'amount': transaction.amount,
+                    'merchant_name': transaction.merchant_name,
+                    'category': transaction.category,
+                    'fraud_probability': transaction.fraud_probability,
+                    'status': transaction.status,
+                    'timestamp': transaction.timestamp.isoformat() if transaction.timestamp else None
+                },
+                'reporter': {
+                    'id': reporter.id,
+                    'username': reporter.username,
+                    'name': f"{reporter.first_name} {reporter.last_name}",
+                    'email': reporter.email
+                },
+                'reason': report.reason,
+                'reported_at': report.reported_at.isoformat(),
+                'is_resolved': report.is_resolved,
+                'resolved_at': report.resolved_at.isoformat() if report.resolved_at else None,
+                'resolved_by': report.resolver.username if report.resolver else None,
+                'admin_notes': report.admin_notes
+            })
+        
+        return jsonify({
+            'reports': reports,
+            'total': paginated.total,
+            'page': page,
+            'per_page': per_page,
+            'total_pages': paginated.pages
+        }), 200
+        
+    except Exception as e:
+        print(f"[ERROR] Get reports error: {str(e)}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/admin/reports/<int:report_id>/resolve', methods=['POST'])
+@token_required
+@admin_required
+def resolve_report(current_user, report_id):
+    """Resolve a user report"""
+    try:
+        data = request.json
+        admin_notes = data.get('notes', '')
+        
+        report = UserReport.query.get(report_id)
+        if not report:
+            return jsonify({'error': 'Report not found'}), 404
+        
+        # Mark report as resolved
+        report.is_resolved = True
+        report.resolved_at = datetime.utcnow()
+        report.resolved_by = current_user.id
+        report.admin_notes = admin_notes
+        
+        # Update the transaction to mark it as confirmed fraud (100% probability)
+        transaction = Transaction.query.get(report.transaction_id)
+        if transaction:
+            transaction.fraud_probability = 1.0  # 100%
+            transaction.is_fraud_predicted = True
+            print(f"[TRANSACTION UPDATED] Transaction {transaction.transaction_id} marked as confirmed fraud (100%)")
+        
+        db.session.commit()
+        
+        print(f"[REPORT RESOLVED] Admin {current_user.username} resolved report {report_id}")
+        
+        return jsonify({'message': 'Report resolved successfully'}), 200
+        
+    except Exception as e:
+        db.session.rollback()
+        print(f"[ERROR] Resolve report error: {str(e)}")
+        return jsonify({'error': str(e)}), 500
+
 @app.errorhandler(500)
 def internal_error(error):
     db.session.rollback()
@@ -2595,9 +3484,9 @@ if __name__ == '__main__':
     # Initialize app
     init_app()
     
-    print("\n  🚀 API Server running on http://localhost:5000")
-    print("  🏥 Health Check: http://localhost:5000/api/health")
-    print("\n  🤖 Model Status: " + ("✓ Loaded" if fraud_model.model else "⚠ Fallback Mode"))
+    print("\n    API Server running on http://localhost:5000")
+    print("   Health Check: http://localhost:5000/api/health")
+    print("\n   Model Status: " + ("✓ Loaded" if fraud_model.model else "⚠ Fallback Mode"))
     print("="*60 + "\n")
     
     # Run Flask app
