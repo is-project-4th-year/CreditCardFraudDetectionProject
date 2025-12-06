@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { CreditCard, ShoppingBag, AlertTriangle, DollarSign, TrendingUp, Plus, Eye, Lock, Bell, User, LogOut, Menu, X, Shield, Download, Filter, Loader, Edit2, Save, XCircle, ChevronLeft, ChevronRight, CheckCircle } from 'lucide-react';
+import { CreditCard, ShoppingBag, AlertTriangle, DollarSign, TrendingUp, Plus, Eye, Lock, Bell, User, LogOut, Menu, X, Shield, Download, Filter, Loader, Edit2, Save, XCircle, ChevronLeft, ChevronRight, CheckCircle, Printer, Flag } from 'lucide-react';
 import AddCardModal from './AddCardModal';
 
 const CustomerDashboard = ({ user, onLogout }) => {
@@ -128,34 +128,7 @@ const CustomerDashboard = ({ user, onLogout }) => {
 
   // Auto-dismiss timer for transaction result
   useEffect(() => {
-    let timer;
-    let countdown;
-    
-    if (txnResult && !loadingTxn) {
-      setTimeRemaining(30);
-      
-      countdown = setInterval(() => {
-        setTimeRemaining(prev => {
-          if (prev <= 1) {
-            clearInterval(countdown);
-            return 0;
-          }
-          return prev - 1;
-        });
-      }, 1000);
-      
-      timer = setTimeout(() => {
-        setTxnStep(1);
-        setTxnResult(null);
-        setTimeRemaining(30);
-        setTransactionData({ cardId: '', amount: '', merchant: '', category: 'shopping_net', merchantCity: '', merchantState: '' });
-      }, 30000);
-    }
-    
-    return () => {
-      if (timer) clearTimeout(timer);
-      if (countdown) clearInterval(countdown);
-    };
+    // Removed auto-close timer - user must manually close the result window
   }, [txnResult, loadingTxn]);
 
   useEffect(() => {
@@ -305,6 +278,236 @@ const CustomerDashboard = ({ user, onLogout }) => {
     } catch (error) {
       console.error('Error updating limit:', error);
       window.alert('Failed to submit limit change request');
+    }
+  };
+
+  const printReceipt = () => {
+    const printWindow = window.open('', '_blank');
+    const receiptContent = `
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <title>Transaction Receipt</title>
+        <style>
+          body {
+            font-family: 'Courier New', monospace;
+            max-width: 400px;
+            margin: 20px auto;
+            padding: 20px;
+            background: white;
+          }
+          .receipt {
+            border: 2px solid #000;
+            padding: 20px;
+          }
+          .header {
+            text-align: center;
+            border-bottom: 2px dashed #000;
+            padding-bottom: 15px;
+            margin-bottom: 15px;
+          }
+          .company {
+            font-size: 20px;
+            font-weight: bold;
+            margin-bottom: 5px;
+          }
+          .row {
+            display: flex;
+            justify-content: space-between;
+            margin: 8px 0;
+            font-size: 14px;
+          }
+          .row.large {
+            font-size: 18px;
+            font-weight: bold;
+            margin: 15px 0;
+          }
+          .label {
+            font-weight: bold;
+          }
+          .divider {
+            border-bottom: 1px dashed #000;
+            margin: 15px 0;
+          }
+          .status {
+            text-align: center;
+            padding: 10px;
+            margin: 15px 0;
+            font-weight: bold;
+            font-size: 16px;
+          }
+          .status.approved {
+            background: #d4edda;
+            color: #155724;
+            border: 2px solid #155724;
+          }
+          .status.declined {
+            background: #f8d7da;
+            color: #721c24;
+            border: 2px solid #721c24;
+          }
+          .status.under_review {
+            background: #fff3cd;
+            color: #856404;
+            border: 2px solid #856404;
+          }
+          .risk-section {
+            background: #f8f9fa;
+            padding: 10px;
+            margin: 10px 0;
+            border: 1px solid #dee2e6;
+          }
+          .footer {
+            text-align: center;
+            margin-top: 20px;
+            padding-top: 15px;
+            border-top: 2px dashed #000;
+            font-size: 12px;
+          }
+          .risk-factors {
+            margin-top: 10px;
+            font-size: 12px;
+          }
+          .risk-factors ul {
+            margin: 5px 0;
+            padding-left: 20px;
+          }
+          @media print {
+            body {
+              margin: 0;
+              padding: 0;
+            }
+            .no-print {
+              display: none;
+            }
+          }
+        </style>
+      </head>
+      <body>
+        <div class="receipt">
+          <div class="header">
+            <div class="company">FRAUD DETECTION SYSTEM</div>
+            <div>Transaction Receipt</div>
+          </div>
+          
+          <div class="row">
+            <span class="label">Transaction ID:</span>
+            <span>${txnResult.transactionId}</span>
+          </div>
+          
+          <div class="row">
+            <span class="label">Date:</span>
+            <span>${new Date().toLocaleString()}</span>
+          </div>
+          
+          <div class="divider"></div>
+          
+          <div class="row">
+            <span class="label">Merchant:</span>
+            <span>${txnResult.merchant}</span>
+          </div>
+          
+          <div class="row">
+            <span class="label">Category:</span>
+            <span>${txnResult.category}</span>
+          </div>
+          
+          <div class="row large">
+            <span class="label">Amount:</span>
+            <span>$${parseFloat(txnResult.amount).toFixed(2)}</span>
+          </div>
+          
+          <div class="divider"></div>
+          
+          <div class="status ${txnResult.status}">
+            ${txnResult.status === 'approved' ? '✓ TRANSACTION APPROVED' : 
+              txnResult.status === 'declined' ? '✗ TRANSACTION DECLINED' : 
+              '⚠ TRANSACTION UNDER REVIEW'}
+          </div>
+          
+          <div class="risk-section">
+            <div class="row">
+              <span class="label">Fraud Risk Level:</span>
+              <span>${(txnResult.probability * 100).toFixed(1)}%</span>
+            </div>
+            <div class="row">
+              <span class="label">Risk Category:</span>
+              <span>${txnResult.probability > 0.7 ? 'HIGH RISK' : 
+                     txnResult.probability > 0.4 ? 'MEDIUM RISK' : 
+                     'LOW RISK'}</span>
+            </div>
+            ${txnResult.risk_factors && txnResult.risk_factors.length > 0 ? `
+              <div class="risk-factors">
+                <div class="label">Risk Factors:</div>
+                <ul>
+                  ${txnResult.risk_factors.map(factor => `<li>${factor}</li>`).join('')}
+                </ul>
+              </div>
+            ` : ''}
+          </div>
+          
+          ${txnResult.daily_limit_remaining !== undefined ? `
+            <div class="row">
+              <span class="label">Daily Limit Remaining:</span>
+              <span>$${txnResult.daily_limit_remaining.toFixed(2)}</span>
+            </div>
+          ` : ''}
+          
+          <div class="footer">
+            <div>Thank you for using our service</div>
+          </div>
+        </div>
+        
+        <div class="no-print" style="text-align: center; margin-top: 20px;">
+          <button onclick="window.print()" style="padding: 10px 20px; font-size: 16px; cursor: pointer; background: #007bff; color: white; border: none; border-radius: 5px;">
+            Print Receipt
+          </button>
+          <button onclick="window.close()" style="padding: 10px 20px; font-size: 16px; cursor: pointer; margin-left: 10px; background: #6c757d; color: white; border: none; border-radius: 5px;">
+            Close
+          </button>
+        </div>
+      </body>
+      </html>
+    `;
+    
+    printWindow.document.write(receiptContent);
+    printWindow.document.close();
+  };
+
+  const reportTransaction = async (transactionId, transactionDetails) => {
+    const reason = window.prompt(
+      `Report Transaction\n\nTransaction: ${transactionDetails.merchant} - $${transactionDetails.amount}\n\nPlease provide a reason for reporting this transaction:`,
+      ''
+    );
+    
+    if (reason === null) return; // User cancelled
+    
+    if (!reason.trim()) {
+      window.alert('Please provide a reason for reporting this transaction.');
+      return;
+    }
+    
+    try {
+      const response = await fetch(`http://localhost:5000/api/customer/transactions/${transactionId}/report`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ reason: reason.trim() })
+      });
+      
+      if (response.ok) {
+        window.alert('Transaction reported successfully. An admin will review it shortly.');
+        // Refresh transactions to show updated status
+        await fetchUserTransactionsPaginated(transactionPage);
+      } else {
+        const data = await response.json();
+        window.alert(data.error || 'Failed to report transaction');
+      }
+    } catch (error) {
+      console.error('Error reporting transaction:', error);
+      window.alert('Failed to report transaction');
     }
   };
 
@@ -578,34 +781,18 @@ const CustomerDashboard = ({ user, onLogout }) => {
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               {cards.map((card) => {
-                const dailySpent = calculateDailySpending(card.id);
-                const remaining = (card.daily_limit || 0) - dailySpent;
-                const percentageUsed = ((dailySpent / (card.daily_limit || 1)) * 100).toFixed(1);
+                const currentYear = new Date().getFullYear();
+                const currentMonth = new Date().getMonth() + 1;
+                const isExpired = card.expiry_year < currentYear || (card.expiry_year === currentYear && card.expiry_month < currentMonth);
                 
                 return (
-                  <div key={card.id} className="relative bg-gradient-to-br from-blue-600 to-purple-600 rounded-xl p-6 text-white shadow-lg hover:shadow-xl transition-all cursor-pointer">
+                  <div key={card.id} className={`relative bg-gradient-to-br rounded-xl p-6 text-white shadow-lg hover:shadow-xl transition-all cursor-pointer ${isExpired ? 'from-gray-500 to-gray-700 opacity-60' : 'from-blue-600 to-purple-600'}`}>
                     {card.is_primary && <span className="absolute top-4 right-4 bg-yellow-400 text-yellow-900 text-xs px-2 py-1 rounded-full font-semibold">Primary</span>}
                     {card.is_frozen && <span className="absolute top-4 left-4 bg-red-500 text-white text-xs px-2 py-1 rounded-full font-semibold">Frozen</span>}
+                    {isExpired && <span className="absolute top-4 left-4 bg-gray-800 text-white text-xs px-2 py-1 rounded-full font-semibold">Expired</span>}
                     <div className="mb-4">
                       <p className="text-sm opacity-80">Daily Limit</p>
                       <p className="text-2xl font-bold mt-1">${(card.daily_limit || 0).toFixed(2)}</p>
-                      <div className="mt-2 space-y-1">
-                        <div className="flex justify-between text-xs">
-                          <span>Spent: ${dailySpent.toFixed(2)}</span>
-                          <span>{percentageUsed}% used</span>
-                        </div>
-                        <div className="w-full bg-white bg-opacity-30 rounded-full h-2">
-                          <div 
-                            className={`h-2 rounded-full transition-all ${
-                              percentageUsed > 90 ? 'bg-red-400' : 
-                              percentageUsed > 70 ? 'bg-yellow-400' : 
-                              'bg-green-400'
-                            }`} 
-                            style={{ width: `${Math.min(percentageUsed, 100)}%` }}
-                          ></div>
-                        </div>
-                        <p className="text-xs opacity-90 mt-1">Remaining: ${remaining.toFixed(2)}</p>
-                      </div>
                     </div>
                     <div className="space-y-3">
                       <p className="text-xl tracking-wider">{card.card_number || 'N/A'}</p>
@@ -682,7 +869,7 @@ const CustomerDashboard = ({ user, onLogout }) => {
   };
 
   // Make Transaction Page State - Remove the handlers from here
-  const MakeTransactionPage = () => {
+  const MakeTransactionPage = useMemo(() => () => {
     // Define handlers INSIDE the component (like AddCardModal does)
     const handleInputChange = (field, value) => {
       setTransactionData(prev => ({...prev, [field]: value}));
@@ -757,14 +944,17 @@ const CustomerDashboard = ({ user, onLogout }) => {
           amount: transactionData.amount, 
           merchant: transactionData.merchant,
           category: transactionData.category, 
-          daily_limit_remaining: data.daily_limit_remaining
+          daily_limit_remaining: data.daily_limit_remaining,
+          risk_factors: data.prediction.risk_factors || []
         });
         setLoadingTxn(false);
         setTxnStep(2);
         
-        // Immediately refresh cards and transactions to show updated spending
-        await fetchUserCards();
-        await fetchUserTransactionsPaginated(1);
+        // Wait a moment for database to commit, then refresh
+        setTimeout(async () => {
+          await fetchUserCards();
+          await fetchUserTransactionsPaginated(1);
+        }, 500);
       } catch (error) {
         console.error('Transaction error:', error);
         setLoadingTxn(false);
@@ -797,10 +987,22 @@ const CustomerDashboard = ({ user, onLogout }) => {
                     required
                   >
                     <option value="">Choose a card...</option>
-                    {cards.filter(c => !c.is_frozen).map((card) => {
+                    {cards.filter(c => {
+                      // Filter out frozen cards
+                      if (c.is_frozen) return false;
+                      
+                      // Filter out expired cards
+                      const currentYear = new Date().getFullYear();
+                      const currentMonth = new Date().getMonth() + 1;
+                      if (c.expiry_year < currentYear || (c.expiry_year === currentYear && c.expiry_month < currentMonth)) {
+                        return false;
+                      }
+                      
+                      return true;
+                    }).map((card) => {
                       const dailySpent = calculateDailySpending(card.id);
                       const remaining = (card.daily_limit || 0) - dailySpent;
-                      return (<option key={card.id} value={card.id}>{card.card_number} - {card.card_type} (Remaining: ${remaining.toFixed(2)})</option>);
+                      return (<option key={card.id} value={card.id}>{card.card_number} - {card.card_type} (CardLimit: ${remaining.toFixed(2)})</option>);
                     })}
                   </select>
                 </div>
@@ -863,33 +1065,65 @@ const CustomerDashboard = ({ user, onLogout }) => {
         )}
         {!loadingTxn && txnResult && (
           <div className="space-y-6">
-            <div className={`rounded-xl shadow-lg p-8 border-l-8 ${txnResult.isFraud ? 'bg-red-50 border-red-500' : 'bg-green-50 border-green-500'}`}>
+            <div className={`rounded-xl shadow-lg p-8 border-l-8 ${
+              txnResult.status === 'declined' ? 'bg-red-50 border-red-500' : 
+              txnResult.status === 'under_review' ? 'bg-yellow-50 border-yellow-500' : 
+              'bg-green-50 border-green-500'
+            }`}>
               <div className="flex items-start justify-between mb-4">
-                <h2 className={`text-3xl font-bold ${txnResult.isFraud ? 'text-red-800' : 'text-green-800'}`}>
-                  {txnResult.isFraud ? '⛔ Transaction Declined' : '✅ Transaction Approved'}
+                <h2 className={`text-3xl font-bold ${
+                  txnResult.status === 'declined' ? 'text-red-800' : 
+                  txnResult.status === 'under_review' ? 'text-yellow-800' : 
+                  'text-green-800'
+                }`}>
+                  {txnResult.status === 'declined' ? '⛔ Transaction Declined' : 
+                   txnResult.status === 'under_review' ? '⚠️ Transaction Under Review' : 
+                   '✅ Transaction Approved'}
                 </h2>
-                <div className="flex items-center gap-3">
-                  <div className="text-sm text-gray-600 bg-white bg-opacity-70 px-3 py-1 rounded-full">
-                    Auto-close in {timeRemaining}s
-                  </div>
-                  <button 
-                    onClick={resetTransaction}
-                    className="p-2 hover:bg-black hover:bg-opacity-10 rounded-lg transition"
-                    title="Close"
-                  >
-                    <X size={24} className={txnResult.isFraud ? 'text-red-800' : 'text-green-800'} />
-                  </button>
-                </div>
+                <button 
+                  onClick={resetTransaction}
+                  className="p-2 hover:bg-black hover:bg-opacity-10 rounded-lg transition"
+                  title="Close"
+                >
+                  <X size={24} className={
+                    txnResult.status === 'declined' ? 'text-red-800' : 
+                    txnResult.status === 'under_review' ? 'text-yellow-800' : 
+                    'text-green-800'
+                  } />
+                </button>
               </div>
+              
               <div className="mb-4">
                 <div className="flex justify-between mb-2">
-                  <span className="font-medium">Fraud Probability</span>
-                  <span className="text-2xl font-bold">{(txnResult.probability * 100).toFixed(1)}%</span>
+                  <span className="font-medium">Fraud Risk Level</span>
+                  <span className={`text-2xl font-bold ${
+                    txnResult.probability > 0.7 ? 'text-red-600' : 
+                    txnResult.probability > 0.4 ? 'text-yellow-600' : 
+                    'text-green-600'
+                  }`}>
+                    {(txnResult.probability * 100).toFixed(1)}%
+                  </span>
                 </div>
                 <div className="w-full bg-gray-200 rounded-full h-4">
-                  <div className={`h-4 rounded-full ${txnResult.probability > 0.7 ? 'bg-red-500' : txnResult.probability > 0.4 ? 'bg-yellow-500' : 'bg-green-500'}`} style={{ width: `${txnResult.probability * 100}%` }}></div>
+                  <div className={`h-4 rounded-full transition-all ${
+                    txnResult.probability > 0.7 ? 'bg-red-500' : 
+                    txnResult.probability > 0.4 ? 'bg-yellow-500' : 
+                    'bg-green-500'
+                  }`} style={{ width: `${txnResult.probability * 100}%` }}></div>
+                </div>
+                <div className="mt-2 text-sm font-semibold">
+                  <span className={
+                    txnResult.probability > 0.7 ? 'text-red-700' : 
+                    txnResult.probability > 0.4 ? 'text-yellow-700' : 
+                    'text-green-700'
+                  }>
+                    {txnResult.probability > 0.7 ? 'High Risk' : 
+                     txnResult.probability > 0.4 ? 'Medium Risk' : 
+                     'Low Risk'}
+                  </span>
                 </div>
               </div>
+              
               <div className="grid grid-cols-2 gap-4 mt-6">
                 <div className="bg-white bg-opacity-50 p-4 rounded-lg">
                   <p className="text-sm text-gray-600">Transaction ID</p>
@@ -905,24 +1139,48 @@ const CustomerDashboard = ({ user, onLogout }) => {
                 </div>
                 <div className="bg-white bg-opacity-50 p-4 rounded-lg">
                   <p className="text-sm text-gray-600">Status</p>
-                  <p className="font-semibold uppercase">{txnResult.status}</p>
+                  <p className={`font-semibold uppercase ${
+                    txnResult.status === 'declined' ? 'text-red-600' : 
+                    txnResult.status === 'under_review' ? 'text-yellow-600' : 
+                    'text-green-600'
+                  }`}>
+                    {txnResult.status === 'under_review' ? 'UNDER REVIEW' : txnResult.status}
+                  </p>
                 </div>
               </div>
+              
               {txnResult.daily_limit_remaining !== undefined && (
                 <div className="mt-6 p-4 bg-blue-50 rounded-lg border border-blue-200">
                   <p className="text-sm text-blue-800">Daily Limit Remaining: <span className="font-bold">${txnResult.daily_limit_remaining.toFixed(2)}</span></p>
                 </div>
               )}
             </div>
-            <div className="flex gap-4">
-              <button onClick={resetTransaction} className="flex-1 px-6 py-3 bg-gradient-to-r from-blue-600 to-purple-600 text-white rounded-lg font-semibold hover:from-blue-700 hover:to-purple-700">Make Another Transaction</button>
-              <button onClick={() => setCurrentPage('transactions')} className="flex-1 px-6 py-3 border-2 border-blue-600 text-blue-600 rounded-lg font-semibold hover:bg-blue-50">View All Transactions</button>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <button 
+                onClick={printReceipt} 
+                className="px-6 py-3 bg-gray-600 text-white rounded-lg font-semibold hover:bg-gray-700 flex items-center justify-center gap-2"
+              >
+                <Printer size={20} />
+                Print Receipt
+              </button>
+              <button 
+                onClick={resetTransaction} 
+                className="px-6 py-3 bg-gradient-to-r from-blue-600 to-purple-600 text-white rounded-lg font-semibold hover:from-blue-700 hover:to-purple-700"
+              >
+                Make Another Transaction
+              </button>
+              <button 
+                onClick={() => setCurrentPage('transactions')} 
+                className="px-6 py-3 border-2 border-blue-600 text-blue-600 rounded-lg font-semibold hover:bg-blue-50"
+              >
+                View All Transactions
+              </button>
             </div>
           </div>
         )}
       </div>
     );
-  };
+  }, [transactionData, txnStep, loadingTxn, txnResult, timeRemaining, cards, calculateDailySpending]);
 
   const TransactionsPage = () => {
     const uniqueCategories = [...new Set(allTransactions.map(t => t.category))];
@@ -1011,13 +1269,15 @@ const CustomerDashboard = ({ user, onLogout }) => {
                   <th className="text-left p-4 font-semibold text-gray-700">Amount</th>
                   <th className="text-left p-4 font-semibold text-gray-700">Status</th>
                   <th className="text-left p-4 font-semibold text-gray-700">Risk</th>
+                  <th className="text-left p-4 font-semibold text-gray-700">Report Status</th>
+                  <th className="text-left p-4 font-semibold text-gray-700">Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {loading ? (
-                  <tr><td colSpan="6" className="text-center py-12"><Loader size={48} className="mx-auto animate-spin text-blue-600" /></td></tr>
+                  <tr><td colSpan="8" className="text-center py-12"><Loader size={48} className="mx-auto animate-spin text-blue-600" /></td></tr>
                 ) : transactions.length === 0 ? (
-                  <tr><td colSpan="6" className="text-center py-12 text-gray-500">No transactions match your filters</td></tr>
+                  <tr><td colSpan="8" className="text-center py-12 text-gray-500">No transactions match your filters</td></tr>
                 ) : (
                   transactions.map((txn) => (
                     <tr key={txn.id} className="border-b hover:bg-gray-50 transition">
@@ -1026,7 +1286,47 @@ const CustomerDashboard = ({ user, onLogout }) => {
                       <td className="p-4 text-gray-600">{formatCategoryName(txn.category || 'other')}</td>
                       <td className="p-4 font-semibold">${(txn.amount || 0).toFixed(2)}</td>
                       <td className="p-4"><span className={`px-3 py-1 rounded-full text-xs font-semibold ${txn.status === 'approved' ? 'bg-green-100 text-green-800' : txn.status === 'declined' ? 'bg-red-100 text-red-800' : 'bg-yellow-100 text-yellow-800'}`}>{txn.status || 'pending'}</span></td>
-                      <td className="p-4"><span className={`px-3 py-1 rounded-full text-xs font-semibold ${txn.is_fraud_predicted ? 'bg-red-100 text-red-800' : 'bg-green-100 text-green-800'}`}>{txn.is_fraud_predicted ? `${((txn.fraud_probability || 0) * 100).toFixed(0)}%` : 'Safe'}</span></td>
+                      <td className="p-4">
+                        <span className={`px-3 py-1 rounded-full text-xs font-semibold ${
+                          (txn.fraud_probability || 0) > 0.7 ? 'bg-red-100 text-red-800' : 
+                          (txn.fraud_probability || 0) > 0.4 ? 'bg-yellow-100 text-yellow-800' : 
+                          'bg-green-100 text-green-800'
+                        }`}>
+                          {((txn.fraud_probability || 0) * 100).toFixed(1)}%
+                        </span>
+                      </td>
+                      <td className="p-4">
+                        {txn.report_status === 'resolved' ? (
+                          <span className="px-3 py-1 bg-red-100 text-red-800 rounded-full text-xs font-semibold flex items-center gap-1 w-fit">
+                            <CheckCircle size={12} />
+                            Confirmed Fraud
+                          </span>
+                        ) : txn.report_status === 'pending' ? (
+                          <span className="px-3 py-1 bg-yellow-100 text-yellow-800 rounded-full text-xs font-semibold flex items-center gap-1 w-fit">
+                            <AlertTriangle size={12} />
+                            Under Review
+                          </span>
+                        ) : (
+                          <span className="text-xs text-gray-400">-</span>
+                        )}
+                      </td>
+                      <td className="p-4">
+                        {!txn.report_status ? (
+                          <button
+                            onClick={() => reportTransaction(txn.id, {
+                              merchant: txn.merchant_name,
+                              amount: txn.amount
+                            })}
+                            className="flex items-center gap-1 px-3 py-1 text-xs font-semibold text-orange-600 hover:text-orange-700 hover:bg-orange-50 rounded-lg transition"
+                            title="Report this transaction"
+                          >
+                            <Flag size={14} />
+                            Report
+                          </button>
+                        ) : (
+                          <span className="text-xs text-gray-400 italic">Reported</span>
+                        )}
+                      </td>
                     </tr>
                   ))
                 )}
@@ -1063,20 +1363,21 @@ const CustomerDashboard = ({ user, onLogout }) => {
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {cards.map((card) => {
-            const dailySpent = calculateDailySpending(card.id);
-            const remaining = (card.daily_limit || 0) - dailySpent;
-            const percentageUsed = ((dailySpent / (card.daily_limit || 1)) * 100).toFixed(1);
+            const currentYear = new Date().getFullYear();
+            const currentMonth = new Date().getMonth() + 1;
+            const isExpired = card.expiry_year < currentYear || (card.expiry_year === currentYear && card.expiry_month < currentMonth);
             
             return (
-              <div key={card.id} className="bg-white rounded-xl shadow-md p-6 hover:shadow-lg transition-all">
+              <div key={card.id} className={`bg-white rounded-xl shadow-md p-6 hover:shadow-lg transition-all ${isExpired ? 'opacity-60' : ''}`}>
                 <div className="flex justify-between items-start mb-4">
                   <div className="flex gap-2">
                     {card.is_primary && <span className="bg-blue-100 text-blue-800 text-xs px-2 py-1 rounded-full font-semibold">Primary</span>}
                     {card.is_frozen && <span className="bg-red-100 text-red-800 text-xs px-2 py-1 rounded-full font-semibold">Frozen</span>}
+                    {isExpired && <span className="bg-gray-200 text-gray-700 text-xs px-2 py-1 rounded-full font-semibold">Expired</span>}
                   </div>
                   <CreditCard size={24} className="text-gray-400" />
                 </div>
-                <div className="bg-gradient-to-br from-blue-600 to-purple-600 rounded-lg p-6 text-white mb-4">
+                <div className={`bg-gradient-to-br rounded-lg p-6 text-white mb-4 ${isExpired ? 'from-gray-500 to-gray-700' : 'from-blue-600 to-purple-600'}`}>
                   <p className="text-sm opacity-80 mb-2">{card.card_brand || card.card_type}</p>
                   <p className="text-xl tracking-wider font-mono mb-4">{card.card_number || 'N/A'}</p>
                   <div className="flex justify-between items-end">
@@ -1086,19 +1387,6 @@ const CustomerDashboard = ({ user, onLogout }) => {
                 </div>
                 <div className="space-y-3">
                   <div className="flex justify-between text-sm"><span className="text-gray-600">Daily Limit</span><span className="font-semibold">${(card.daily_limit || 0).toFixed(2)}</span></div>
-                  <div className="flex justify-between text-sm"><span className="text-gray-600">Spent Today</span><span className="font-semibold text-red-600">${dailySpent.toFixed(2)}</span></div>
-                  <div className="flex justify-between text-sm"><span className="text-gray-600">Remaining</span><span className="font-semibold text-green-600">${remaining.toFixed(2)}</span></div>
-                  <div className="w-full bg-gray-200 rounded-full h-2">
-                    <div 
-                      className={`h-2 rounded-full transition-all ${
-                        percentageUsed > 90 ? 'bg-red-600' : 
-                        percentageUsed > 70 ? 'bg-yellow-500' : 
-                        'bg-blue-600'
-                      }`} 
-                      style={{ width: `${Math.min(percentageUsed, 100)}%` }}
-                    ></div>
-                  </div>
-                  <p className="text-xs text-center text-gray-500">{percentageUsed}% used today</p>
                 </div>
                 <div className="mt-4 pt-4 border-t flex gap-2">
                   <button type="button" onClick={() => toggleFreezeCard(card.id, card.is_frozen)} className={`flex-1 py-2 rounded-lg text-sm font-semibold ${card.is_frozen ? 'bg-green-500 hover:bg-green-600 text-white' : 'bg-red-500 hover:bg-red-600 text-white'}`}>{card.is_frozen ? 'Unfreeze' : 'Freeze'}</button>
@@ -1319,7 +1607,7 @@ const CustomerDashboard = ({ user, onLogout }) => {
       <div className="flex-1 flex flex-col overflow-hidden">
         <header className="bg-white border-b border-gray-200 p-6">
           <div className="flex items-center justify-between">
-            <div><h2 className="text-2xl font-bold text-gray-800">{navItems.find(item => item.id === currentPage)?.label || 'Dashboard'}</h2><p className="text-gray-600 text-sm mt-1">Welcome back, {userName}!</p></div>
+            <div><h2 className="text-2xl font-bold text-gray-800">{navItems.find(item => item.id === currentPage)?.label || 'Dashboard'}</h2><p className="text-gray-600 text-sm mt-1">Welcome!</p></div>
             <div className="flex items-center gap-4">
               <button onClick={() => setCurrentPage('alerts')} className="relative p-2 hover:bg-gray-100 rounded-lg">
                 <Bell size={24} className="text-gray-600" />

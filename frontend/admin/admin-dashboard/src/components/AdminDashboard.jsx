@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { BarChart, Bar, PieChart, Pie, Cell, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
-import { AlertCircle, TrendingUp, DollarSign, Users, CreditCard, Shield, Activity, Settings, LogOut, Menu, X, Search, Filter, Download, CheckCircle, XCircle, Lock, Unlock, ChevronLeft, ChevronRight } from 'lucide-react';
+import { AlertCircle, TrendingUp, DollarSign, Users, CreditCard, Shield, Activity, Settings, LogOut, Menu, X, Search, Filter, Download, CheckCircle, XCircle, Lock, Unlock, ChevronLeft, ChevronRight, Store, Ban, Flag } from 'lucide-react';
 
 const AdminDashboard = ({ onLogout }) => {
   const [currentPage, setCurrentPage] = useState('dashboard');
@@ -28,6 +28,21 @@ const AdminDashboard = ({ onLogout }) => {
   const [limitRequestPage, setLimitRequestPage] = useState(1);
   const [limitRequestTotal, setLimitRequestTotal] = useState(0);
   const [limitRequestTotalPages, setLimitRequestTotalPages] = useState(1);
+  
+  const [merchantPage, setMerchantPage] = useState(1);
+  const [merchantTotal, setMerchantTotal] = useState(0);
+  const [merchantTotalPages, setMerchantTotalPages] = useState(1);
+  const [merchants, setMerchants] = useState([]);
+  const [merchantSearch, setMerchantSearch] = useState('');
+  const [merchantSortBy, setMerchantSortBy] = useState('fraud_percentage');
+  const [merchantSortOrder, setMerchantSortOrder] = useState('desc');
+  const [merchantShowBlocked, setMerchantShowBlocked] = useState('all');
+  
+  const [reports, setReports] = useState([]);
+  const [reportPage, setReportPage] = useState(1);
+  const [reportTotal, setReportTotal] = useState(0);
+  const [reportTotalPages, setReportTotalPages] = useState(1);
+  const [reportStatus, setReportStatus] = useState('pending');
   
   // Filter states
   const [filterStatus, setFilterStatus] = useState('all');
@@ -439,6 +454,147 @@ const fetchUsersPaginated = async (page = 1, search = userSearch) => {
     }
   };
 
+  // Fetch merchants
+  const fetchMerchantsPaginated = async (page = 1) => {
+    setLoading(true);
+    try {
+      const params = new URLSearchParams({
+        page: page,
+        per_page: PER_PAGE,
+        search: merchantSearch,
+        sort_by: merchantSortBy,
+        sort_order: merchantSortOrder,
+        show_blocked: merchantShowBlocked
+      });
+      
+      const response = await fetch(`http://localhost:5000/api/admin/merchants/statistics?${params}`, {
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        }
+      });
+      
+      if (response.ok) {
+        const data = await response.json();
+        setMerchants(data.merchants);
+        setMerchantTotal(data.total);
+        setMerchantTotalPages(data.total_pages);
+        setMerchantPage(data.page);
+      }
+    } catch (err) {
+      setError('Failed to load merchants');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Block merchant
+  const handleBlockMerchant = async (merchantId, merchantName) => {
+    const reason = prompt(`Enter reason for blocking "${merchantName}":`);
+    if (!reason) return;
+    
+    try {
+      const response = await fetch(`http://localhost:5000/api/admin/merchants/${merchantId}/block`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ reason })
+      });
+      
+      if (response.ok) {
+        alert(`Merchant "${merchantName}" has been blocked successfully!`);
+        fetchMerchantsPaginated(merchantPage);
+      } else {
+        const errorData = await response.json();
+        alert(errorData.error || 'Failed to block merchant');
+      }
+    } catch (err) {
+      console.error('Error blocking merchant:', err);
+      alert('Failed to block merchant');
+    }
+  };
+
+  // Unblock merchant
+  const handleUnblockMerchant = async (merchantId, merchantName) => {
+    if (!window.confirm(`Are you sure you want to unblock "${merchantName}"?`)) return;
+    
+    try {
+      const response = await fetch(`http://localhost:5000/api/admin/merchants/${merchantId}/unblock`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        }
+      });
+      
+      if (response.ok) {
+        alert(`Merchant "${merchantName}" has been unblocked successfully!`);
+        fetchMerchantsPaginated(merchantPage);
+      } else {
+        const errorData = await response.json();
+        alert(errorData.error || 'Failed to unblock merchant');
+      }
+    } catch (err) {
+      console.error('Error unblocking merchant:', err);
+      alert('Failed to unblock merchant');
+    }
+  };
+
+  const fetchReportsPaginated = async (page = 1) => {
+    try {
+      const response = await fetch(
+        `http://localhost:5000/api/admin/reports?page=${page}&per_page=20&status=${reportStatus}`,
+        {
+          headers: {
+            'Authorization': `Bearer ${localStorage.getItem('token')}`,
+            'Content-Type': 'application/json'
+          }
+        }
+      );
+
+      if (response.ok) {
+        const data = await response.json();
+        setReports(data.reports);
+        setReportTotal(data.total);
+        setReportPage(data.page);
+        setReportTotalPages(data.total_pages);
+      }
+    } catch (err) {
+      console.error('Error fetching reports:', err);
+    }
+  };
+
+  const handleResolveReport = async (reportId) => {
+    const notes = prompt('Enter admin notes for resolving this report (optional):');
+    if (notes === null) return; // User cancelled
+
+    try {
+      const response = await fetch(
+        `http://localhost:5000/api/admin/reports/${reportId}/resolve`,
+        {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${localStorage.getItem('token')}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ notes })
+        }
+      );
+
+      if (response.ok) {
+        alert('Report resolved successfully');
+        fetchReportsPaginated(reportPage);
+      } else {
+        alert('Failed to resolve report');
+      }
+    } catch (err) {
+      console.error('Error resolving report:', err);
+      alert('Failed to resolve report');
+    }
+  };
+
   // Load data based on current page
   useEffect(() => {
     switch (currentPage) {
@@ -450,6 +606,7 @@ const fetchUsersPaginated = async (page = 1, search = userSearch) => {
         break;
       case 'alerts':
         fetchAlertsPaginated(1);
+        fetchReportsPaginated(1);
         break;
       case 'users':
         fetchUsersPaginated(1);
@@ -459,6 +616,9 @@ const fetchUsersPaginated = async (page = 1, search = userSearch) => {
         setSelectedUserId('');
         setUserCards([]);
         setSelectedUser(null);
+        break;
+      case 'merchants':
+        fetchMerchantsPaginated(1);
         break;
       case 'limit-requests':
         fetchLimitRequestsPaginated(1);
@@ -490,6 +650,20 @@ const fetchUsersPaginated = async (page = 1, search = userSearch) => {
     }
   }, [filterLimitStatus]);
 
+  useEffect(() => {
+    if (currentPage === 'merchants') {
+      setMerchantPage(1);
+      fetchMerchantsPaginated(1);
+    }
+  }, [merchantSearch, merchantSortBy, merchantSortOrder, merchantShowBlocked]);
+
+  useEffect(() => {
+    if (currentPage === 'alerts') {
+      setReportPage(1);
+      fetchReportsPaginated(1);
+    }
+  }, [reportStatus]);
+
   // Auto-refresh dashboard
   useEffect(() => {
     if (currentPage === 'dashboard') {
@@ -512,9 +686,10 @@ const fetchUsersPaginated = async (page = 1, search = userSearch) => {
   const navItems = [
     { id: 'dashboard', icon: Activity, label: 'Dashboard' },
     { id: 'transactions', icon: CreditCard, label: 'Transactions' },
-    { id: 'alerts', icon: AlertCircle, label: 'Fraud Alerts' },
+    { id: 'alerts', icon: AlertCircle, label: 'Security Alerts' },
     { id: 'users', icon: Users, label: 'Users' },
     { id: 'cards', icon: CreditCard, label: 'User Cards' },
+    { id: 'merchants', icon: Store, label: 'Merchants' },
     { id: 'limit-requests', icon: Shield, label: 'Limit Requests' },
     { id: 'settings', icon: Settings, label: 'Settings' }
   ];
@@ -854,116 +1029,279 @@ const fetchUsersPaginated = async (page = 1, search = userSearch) => {
     );
   };
 
-  const AlertsView = () => (
-  <div className="space-y-6">
-    {error && <ErrorMessage message={error} />}
+  const AlertsView = () => {
+    const [alertTab, setAlertTab] = useState('fraud'); // 'fraud' or 'reports'
     
-    <div className="bg-white rounded-lg shadow-md p-6">
-      <div className="flex justify-between items-center mb-6">
-        <h2 className="text-2xl font-bold">Fraud Alerts</h2>
+    return (
+      <div className="space-y-6">
+        {error && <ErrorMessage message={error} />}
         
-        <div className="flex gap-3">
-          <select
-            value={filterAlertLevel}
-            onChange={(e) => setFilterAlertLevel(e.target.value)}
-            className="px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-          >
-            <option value="all">All Levels</option>
-            <option value="critical">Critical</option>
-            <option value="high">High</option>
-            <option value="medium">Medium</option>
-            <option value="low">Low</option>
-          </select>
-        </div>
-      </div>
-      
-      <div className="mb-4 text-sm text-gray-600">
-        Showing {fraudAlerts.length} of {alertTotal} alerts
-      </div>
-      
-      {loading ? <LoadingSpinner /> : fraudAlerts.length === 0 ? (
-        <p className="text-center text-gray-500 py-8">No alerts found</p>
-      ) : (
-        <>
-          <div className="space-y-4">
-            {fraudAlerts.map((alert) => (
-              <div key={alert.id} className={`p-6 rounded-lg border-l-4 ${
-                alert.alert_level === 'critical' ? 'border-red-500 bg-red-50' :
-                alert.alert_level === 'high' ? 'border-orange-500 bg-orange-50' :
-                alert.alert_level === 'medium' ? 'border-yellow-500 bg-yellow-50' :
-                'border-blue-500 bg-blue-50'
-              }`}>
-                <div className="flex justify-between items-start mb-4">
-                  <div className="flex-1">
-                    <div className="flex items-center gap-3 mb-2">
-                      <h3 className="font-bold text-lg">{alert.transaction_id}</h3>
-                      <span className={`text-xs px-3 py-1 rounded-full font-semibold ${
-                        alert.alert_level === 'critical' ? 'bg-red-200 text-red-900' :
-                        alert.alert_level === 'high' ? 'bg-orange-200 text-orange-900' :
-                        alert.alert_level === 'medium' ? 'bg-yellow-200 text-yellow-900' :
-                        'bg-blue-200 text-blue-900'
-                      }`}>
-                        {alert.alert_level?.toUpperCase()}
-                      </span>
-                    </div>
-                    <p className="text-gray-700 font-medium mb-3">{alert.reason}</p>
-                    
-                    {/* ADD CARD DETAILS SECTION */}
-                    <div className="bg-white rounded-lg p-4 mb-3 border">
-                      <div className="grid grid-cols-2 gap-4">
-                        <div>
-                          <p className="text-xs text-gray-500 mb-1">Card Number</p>
-                          <p className="font-semibold">{alert.card_number}</p>
-                        </div>
-                        <div>
-                          <p className="text-xs text-gray-500 mb-1">Card Type</p>
-                          <p className="font-semibold">{alert.card_type}</p>
-                        </div>
-                        <div>
-                          <p className="text-xs text-gray-500 mb-1">Cardholder Name</p>
-                          <p className="font-semibold">{alert.cardholder_name}</p>
-                        </div>
-                        <div>
-                          <p className="text-xs text-gray-500 mb-1">Amount</p>
-                          <p className="font-semibold text-red-600">${alert.amount}</p>
-                        </div>
-                      </div>
-                    </div>
-                    
-                    <div className="text-sm text-gray-600 space-y-1">
-                      <p>Customer: {alert.customer}</p>
-                      <p>Merchant: {alert.merchant}</p>
-                      <p>Time: {new Date(alert.alert_time).toLocaleString()}</p>
-                    </div>
-                  </div>
-                  {!alert.is_resolved && (
-                    <button
-                      onClick={() => resolveAlert(alert.id)}
-                      className="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 flex items-center gap-2"
-                    >
-                      <CheckCircle size={16} />
-                      Resolve
-                    </button>
+        {/* Tabs */}
+        <div className="bg-white rounded-lg shadow-md">
+          <div className="border-b">
+            <div className="flex">
+              <button
+                onClick={() => setAlertTab('fraud')}
+                className={`px-6 py-3 font-semibold border-b-2 transition ${
+                  alertTab === 'fraud'
+                    ? 'border-blue-600 text-blue-600'
+                    : 'border-transparent text-gray-600 hover:text-gray-800'
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  <AlertCircle size={20} />
+                  Fraud Alerts
+                  {fraudAlerts.length > 0 && (
+                    <span className="bg-red-100 text-red-800 px-2 py-0.5 rounded-full text-xs font-semibold">
+                      {fraudAlerts.length}
+                    </span>
                   )}
                 </div>
-              </div>
-            ))}
+              </button>
+              <button
+                onClick={() => setAlertTab('reports')}
+                className={`px-6 py-3 font-semibold border-b-2 transition ${
+                  alertTab === 'reports'
+                    ? 'border-blue-600 text-blue-600'
+                    : 'border-transparent text-gray-600 hover:text-gray-800'
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  <Flag size={20} />
+                  User Reports
+                  {reports.filter(r => !r.is_resolved).length > 0 && (
+                    <span className="bg-orange-100 text-orange-800 px-2 py-0.5 rounded-full text-xs font-semibold">
+                      {reports.filter(r => !r.is_resolved).length}
+                    </span>
+                  )}
+                </div>
+              </button>
+            </div>
           </div>
           
-          <Pagination
-            currentPage={alertPage}
-            totalPages={alertTotalPages}
-            totalItems={alertTotal}
-            onPageChange={(page) => {
-              setAlertPage(page);
-              fetchAlertsPaginated(page);
-            }}
-          />
-        </>
-      )}
-    </div>
-  </div>
-);
+          <div className="p-6">
+            {alertTab === 'fraud' ? (
+              // Fraud Alerts Tab
+              <>
+                <div className="flex justify-between items-center mb-6">
+                  <h2 className="text-2xl font-bold">Fraud Alerts</h2>
+                  <select
+                    value={filterAlertLevel}
+                    onChange={(e) => setFilterAlertLevel(e.target.value)}
+                    className="px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  >
+                    <option value="all">All Levels</option>
+                    <option value="critical">Critical</option>
+                    <option value="high">High</option>
+                    <option value="medium">Medium</option>
+                    <option value="low">Low</option>
+                  </select>
+                </div>
+                
+                <div className="mb-4 text-sm text-gray-600">
+                  Showing {fraudAlerts.length} of {alertTotal} alerts
+                </div>
+                
+                {loading ? <LoadingSpinner /> : fraudAlerts.length === 0 ? (
+                  <p className="text-center text-gray-500 py-8">No alerts found</p>
+                ) : (
+                  <>
+                    <div className="space-y-4">
+                      {fraudAlerts.map((alert) => (
+                        <div key={alert.id} className={`p-6 rounded-lg border-l-4 ${
+                          alert.alert_level === 'critical' ? 'border-red-500 bg-red-50' :
+                          alert.alert_level === 'high' ? 'border-orange-500 bg-orange-50' :
+                          alert.alert_level === 'medium' ? 'border-yellow-500 bg-yellow-50' :
+                          'border-blue-500 bg-blue-50'
+                        }`}>
+                          <div className="flex justify-between items-start mb-4">
+                            <div className="flex-1">
+                              <div className="flex items-center gap-3 mb-2">
+                                <h3 className="font-bold text-lg">{alert.transaction_id}</h3>
+                                <span className={`text-xs px-3 py-1 rounded-full font-semibold ${
+                                  alert.alert_level === 'critical' ? 'bg-red-200 text-red-900' :
+                                  alert.alert_level === 'high' ? 'bg-orange-200 text-orange-900' :
+                                  alert.alert_level === 'medium' ? 'bg-yellow-200 text-yellow-900' :
+                                  'bg-blue-200 text-blue-900'
+                                }`}>
+                                  {alert.alert_level?.toUpperCase()}
+                                </span>
+                              </div>
+                              
+                              <div className="mb-3">
+                                <p className="text-sm font-semibold text-gray-700 mb-2">Risk Factors:</p>
+                                <ul className="list-disc list-inside space-y-1 text-gray-700">
+                                  {alert.reason.split(';').map((reason, index) => (
+                                    <li key={index} className="text-sm">{reason.trim()}</li>
+                                  ))}
+                                </ul>
+                              </div>
+                              
+                              <div className="bg-white rounded-lg p-4 mb-3 border">
+                                <div className="grid grid-cols-2 gap-4">
+                                  <div>
+                                    <p className="text-xs text-gray-500 mb-1">Card Number</p>
+                                    <p className="font-semibold">{alert.card_number}</p>
+                                  </div>
+                                  <div>
+                                    <p className="text-xs text-gray-500 mb-1">Card Type</p>
+                                    <p className="font-semibold">{alert.card_type}</p>
+                                  </div>
+                                  <div>
+                                    <p className="text-xs text-gray-500 mb-1">Cardholder Name</p>
+                                    <p className="font-semibold">{alert.cardholder_name}</p>
+                                  </div>
+                                  <div>
+                                    <p className="text-xs text-gray-500 mb-1">Amount</p>
+                                    <p className="font-semibold text-red-600">${alert.amount}</p>
+                                  </div>
+                                </div>
+                              </div>
+                              
+                              <div className="text-sm text-gray-600 space-y-1">
+                                <p>Customer: {alert.customer}</p>
+                                <p>Merchant: {alert.merchant}</p>
+                                <p>Time: {new Date(alert.alert_time).toLocaleString()}</p>
+                              </div>
+                            </div>
+                            {!alert.is_resolved && (
+                              <button
+                                onClick={() => resolveAlert(alert.id)}
+                                className="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 flex items-center gap-2"
+                              >
+                                <CheckCircle size={16} />
+                                Resolve
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                    
+                    <Pagination
+                      currentPage={alertPage}
+                      totalPages={alertTotalPages}
+                      totalItems={alertTotal}
+                      onPageChange={(page) => {
+                        setAlertPage(page);
+                        fetchAlertsPaginated(page);
+                      }}
+                    />
+                  </>
+                )}
+              </>
+            ) : (
+              // User Reports Tab
+              <>
+                <div className="flex justify-between items-center mb-6">
+                  <h2 className="text-2xl font-bold">User Reports</h2>
+                  <select
+                    value={reportStatus}
+                    onChange={(e) => setReportStatus(e.target.value)}
+                    className="px-4 py-2 border rounded-lg"
+                  >
+                    <option value="all">All Reports</option>
+                    <option value="pending">Pending</option>
+                    <option value="resolved">Resolved</option>
+                  </select>
+                </div>
+
+                <div className="bg-white rounded-lg border overflow-hidden">
+                  <table className="w-full">
+                    <thead className="bg-gray-50">
+                      <tr>
+                        <th className="text-left p-4 font-semibold">Transaction</th>
+                        <th className="text-left p-4 font-semibold">Reporter</th>
+                        <th className="text-left p-4 font-semibold">Reason</th>
+                        <th className="text-left p-4 font-semibold">Reported At</th>
+                        <th className="text-left p-4 font-semibold">Status</th>
+                        <th className="text-left p-4 font-semibold">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {reports.length === 0 ? (
+                        <tr>
+                          <td colSpan="6" className="text-center py-12 text-gray-500">
+                            No reports found
+                          </td>
+                        </tr>
+                      ) : (
+                        reports.map((report) => (
+                          <tr key={report.id} className="border-b hover:bg-gray-50">
+                            <td className="p-4">
+                              <div className="text-sm">
+                                <div className="font-semibold">{report.transaction.transaction_id}</div>
+                                <div className="text-gray-600">
+                                  ${report.transaction.amount.toFixed(2)} at {report.transaction.merchant_name}
+                                </div>
+                                <div className="text-gray-500 text-xs">
+                                  Risk: {(report.transaction.fraud_probability * 100).toFixed(1)}%
+                                </div>
+                              </div>
+                            </td>
+                            <td className="p-4">
+                              <div className="text-sm">
+                                <div className="font-semibold">{report.reporter.name}</div>
+                                <div className="text-gray-600">{report.reporter.email}</div>
+                              </div>
+                            </td>
+                            <td className="p-4">
+                              <div className="text-sm text-gray-700 max-w-xs">
+                                {report.reason || <span className="text-gray-400 italic">No reason provided</span>}
+                              </div>
+                            </td>
+                            <td className="p-4 text-sm text-gray-600">
+                              {new Date(report.reported_at).toLocaleString()}
+                            </td>
+                            <td className="p-4">
+                              {report.is_resolved ? (
+                                <span className="px-3 py-1 bg-green-100 text-green-800 rounded-full text-xs font-semibold">
+                                  Resolved
+                                </span>
+                              ) : (
+                                <span className="px-3 py-1 bg-yellow-100 text-yellow-800 rounded-full text-xs font-semibold">
+                                  Pending
+                                </span>
+                              )}
+                            </td>
+                            <td className="p-4">
+                              {!report.is_resolved && (
+                                <button
+                                  onClick={() => handleResolveReport(report.id)}
+                                  className="px-3 py-1 bg-green-600 text-white rounded-lg hover:bg-green-700 text-sm flex items-center gap-1"
+                                >
+                                  <CheckCircle size={14} />
+                                  Resolve
+                                </button>
+                              )}
+                              {report.is_resolved && report.admin_notes && (
+                                <div className="text-xs text-gray-600">
+                                  Notes: {report.admin_notes}
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                  
+                  {reports.length > 0 && (
+                    <Pagination
+                      currentPage={reportPage}
+                      totalPages={reportTotalPages}
+                      onPageChange={setReportPage}
+                      totalItems={reportTotal}
+                    />
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   const UsersView = () => {
   const searchTimeoutRef = React.useRef(null);
@@ -1324,12 +1662,269 @@ const fetchUsersPaginated = async (page = 1, search = userSearch) => {
     </div>
   );
 
-const SettingsView = () => {
-  const [localSettings, setLocalSettings] = useState({
-    fraud_threshold: 0.7,
-    auto_block_threshold: 0.9
-  });
-  const [hasLoadedSettings, setHasLoadedSettings] = useState(false);
+  const MerchantsView = () => {
+    const getRiskBadge = (fraudPercentage) => {
+      if (fraudPercentage >= 50) return { color: 'bg-red-100 text-red-800', label: 'Critical' };
+      if (fraudPercentage >= 30) return { color: 'bg-orange-100 text-orange-800', label: 'High' };
+      if (fraudPercentage >= 15) return { color: 'bg-yellow-100 text-yellow-800', label: 'Medium' };
+      if (fraudPercentage >= 5) return { color: 'bg-blue-100 text-blue-800', label: 'Low' };
+      return { color: 'bg-green-100 text-green-800', label: 'Minimal' };
+    };
+
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
+        <div className="bg-white rounded-lg shadow-md p-6">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-gray-500 text-sm font-medium">Total Merchants</p>
+              <p className="text-3xl font-bold mt-2 text-blue-600">{merchantTotal}</p>
+            </div>
+            <Store className="text-blue-600" size={40} />
+          </div>
+        </div>
+        
+        <div className="bg-white rounded-lg shadow-md p-6">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-gray-500 text-sm font-medium">Blocked Merchants</p>
+              <p className="text-3xl font-bold mt-2 text-red-600">
+                {merchants.filter(m => m.is_blocked).length}
+              </p>
+            </div>
+            <Ban className="text-red-600" size={40} />
+          </div>
+        </div>
+        
+        <div className="bg-white rounded-lg shadow-md p-6">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-gray-500 text-sm font-medium">High Risk (&gt;30%)</p>
+              <p className="text-3xl font-bold mt-2 text-orange-600">
+                {merchants.filter(m => m.fraud_percentage > 30).length}
+              </p>
+            </div>
+            <AlertCircle className="text-orange-600" size={40} />
+          </div>
+        </div>
+        
+        <div className="bg-white rounded-lg shadow-md p-6">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-gray-500 text-sm font-medium">Avg Fraud Rate</p>
+              <p className="text-3xl font-bold mt-2 text-gray-700">
+                {merchants.length > 0 
+                  ? (merchants.reduce((sum, m) => sum + m.fraud_percentage, 0) / merchants.length).toFixed(1)
+                  : 0}%
+              </p>
+            </div>
+            <TrendingUp className="text-gray-700" size={40} />
+          </div>
+        </div>
+      </div>
+
+      <div className="bg-white rounded-lg shadow-md p-6">
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-2">Search Merchant</label>
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400" size={18} />
+              <input
+                type="text"
+                value={merchantSearch}
+                onChange={(e) => setMerchantSearch(e.target.value)}
+                placeholder="Search by name..."
+                className="w-full pl-10 pr-4 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500"
+              />
+            </div>
+          </div>
+          
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-2">Sort By</label>
+            <select
+              value={merchantSortBy}
+              onChange={(e) => setMerchantSortBy(e.target.value)}
+              className="w-full px-4 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500"
+            >
+              <option value="fraud_percentage">Fraud Percentage</option>
+              <option value="total_transactions">Total Transactions</option>
+              <option value="merchant_name">Merchant Name</option>
+            </select>
+          </div>
+          
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-2">Order</label>
+            <select
+              value={merchantSortOrder}
+              onChange={(e) => setMerchantSortOrder(e.target.value)}
+              className="w-full px-4 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500"
+            >
+              <option value="desc">Descending</option>
+              <option value="asc">Ascending</option>
+            </select>
+          </div>
+          
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-2">Show</label>
+            <select
+              value={merchantShowBlocked}
+              onChange={(e) => setMerchantShowBlocked(e.target.value)}
+              className="w-full px-4 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500"
+            >
+              <option value="all">All Merchants</option>
+              <option value="active">Active Only</option>
+              <option value="blocked">Blocked Only</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div className="bg-white rounded-lg shadow-md overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full">
+            <thead className="bg-gray-50 border-b">
+              <tr>
+                <th className="px-6 py-4 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">
+                  Merchant Name
+                </th>
+                <th className="px-6 py-4 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">
+                  Total Transactions
+                </th>
+                <th className="px-6 py-4 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">
+                  Fraudulent
+                </th>
+                <th className="px-6 py-4 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">
+                  Fraud Rate
+                </th>
+                <th className="px-6 py-4 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">
+                  Risk Level
+                </th>
+                <th className="px-6 py-4 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">
+                  Total Amount
+                </th>
+                <th className="px-6 py-4 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">
+                  Status
+                </th>
+                <th className="px-6 py-4 text-left text-xs font-semibold text-gray-700 uppercase tracking-wider">
+                  Actions
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-200">
+              {loading ? (
+                <tr>
+                  <td colSpan="8" className="px-6 py-12 text-center">
+                    <div className="flex items-center justify-center">
+                      <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
+                      <span className="ml-3 text-gray-600">Loading merchants...</span>
+                    </div>
+                  </td>
+                </tr>
+              ) : merchants.length === 0 ? (
+                <tr>
+                  <td colSpan="8" className="px-6 py-12 text-center text-gray-500">
+                    No merchants found
+                  </td>
+                </tr>
+              ) : (
+                merchants.map((merchant) => {
+                  const riskBadge = getRiskBadge(merchant.fraud_percentage);
+                  return (
+                    <tr key={merchant.id} className="hover:bg-gray-50">
+                      <td className="px-6 py-4">
+                        <div className="flex items-center">
+                          <Store className="text-gray-400 mr-2" size={16} />
+                          <span className="font-medium text-gray-900">{merchant.merchant_name}</span>
+                        </div>
+                      </td>
+                      <td className="px-6 py-4 text-gray-700">
+                        {merchant.total_transactions.toLocaleString()}
+                      </td>
+                      <td className="px-6 py-4 text-red-600 font-semibold">
+                        {merchant.fraudulent_transactions.toLocaleString()}
+                      </td>
+                      <td className="px-6 py-4">
+                        <div className="flex items-center">
+                          <div className="w-32 bg-gray-200 rounded-full h-2 mr-2">
+                            <div
+                              className={`h-2 rounded-full ${
+                                merchant.fraud_percentage >= 50 ? 'bg-red-600' :
+                                merchant.fraud_percentage >= 30 ? 'bg-orange-500' :
+                                merchant.fraud_percentage >= 15 ? 'bg-yellow-500' :
+                                merchant.fraud_percentage >= 5 ? 'bg-blue-500' :
+                                'bg-green-500'
+                              }`}
+                              style={{ width: `${Math.min(merchant.fraud_percentage, 100)}%` }}
+                            ></div>
+                          </div>
+                          <span className="font-semibold">{merchant.fraud_percentage.toFixed(1)}%</span>
+                        </div>
+                      </td>
+                      <td className="px-6 py-4">
+                        <span className={`px-3 py-1 rounded-full text-xs font-semibold ${riskBadge.color}`}>
+                          {riskBadge.label}
+                        </span>
+                      </td>
+                      <td className="px-6 py-4 text-gray-700">
+                        ${merchant.total_amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </td>
+                      <td className="px-6 py-4">
+                        {merchant.is_blocked ? (
+                          <span className="px-3 py-1 rounded-full text-xs font-semibold bg-red-100 text-red-800 flex items-center gap-1 w-fit">
+                            <Ban size={12} />
+                            Blocked
+                          </span>
+                        ) : (
+                          <span className="px-3 py-1 rounded-full text-xs font-semibold bg-green-100 text-green-800 flex items-center gap-1 w-fit">
+                            <CheckCircle size={12} />
+                            Active
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-6 py-4">
+                        {merchant.is_blocked ? (
+                          <button
+                            onClick={() => handleUnblockMerchant(merchant.id, merchant.merchant_name)}
+                            className="px-3 py-1 bg-green-600 text-white rounded-lg hover:bg-green-700 text-sm flex items-center gap-1"
+                          >
+                            <Unlock size={14} />
+                            Unblock
+                          </button>
+                        ) : (
+                          <button
+                            onClick={() => handleBlockMerchant(merchant.id, merchant.merchant_name)}
+                            className="px-3 py-1 bg-red-600 text-white rounded-lg hover:bg-red-700 text-sm flex items-center gap-1"
+                          >
+                            <Lock size={14} />
+                            Block
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        <Pagination
+          currentPage={merchantPage}
+          totalPages={merchantTotalPages}
+          onPageChange={setMerchantPage}
+          totalItems={merchantTotal}
+        />
+      </div>
+    </div>
+  );
+};
+
+  const SettingsView = () => {
+    const [localSettings, setLocalSettings] = useState({
+      fraud_threshold: 0.7,
+      auto_block_threshold: 0.9
+    });
+    const [hasLoadedSettings, setHasLoadedSettings] = useState(false);
 
   useEffect(() => {
     // Only load settings once when entering the settings page
@@ -1580,7 +2175,7 @@ const SettingsView = () => {
       </div>
     </div>
   );
-};
+  };
 
   const renderPage = () => {
     switch (currentPage) {
@@ -1589,6 +2184,7 @@ const SettingsView = () => {
       case 'alerts': return <AlertsView />;
       case 'users': return <UsersView />;
       case 'cards': return <CardsView />;
+      case 'merchants': return <MerchantsView />;
       case 'limit-requests': return <LimitRequestsView />;
       case 'settings': return <SettingsView />;
       default: return <DashboardView />;
