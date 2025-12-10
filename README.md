@@ -96,6 +96,7 @@ These metrics show how much more of an improvement the hybrid CNN-LSTM algorithm
 - pip package manager
 - 8GB+ RAM recommended
 - 500 GB SDD/HDD Recommended for storing app files
+- React and Nodejs for javascript code
 
 ### Create Virtual Environment
 On macOS/Linux:
