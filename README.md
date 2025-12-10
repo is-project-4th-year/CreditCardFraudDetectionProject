@@ -203,5 +203,9 @@ Online Credit Card Fraud detection System/
 
 
 ---
+## License
 
+MIT License
+
+---
 **End of Report**
